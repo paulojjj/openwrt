@@ -1,0 +1,37 @@
+From: Shwetha G K <kshwetha@qti.qualcomm.com>
+Date: Tue, 10 Feb 2026 15:22:00 +0530
+Subject: [PATCH] RNR: Fix invalid neighbor AP MLD state used in RNR element addition
+
+hostapd_eid_rnr_bss() passed the MLD state of the neighbor interface's
+first BSS to hostapd_skip_rnr() instead of the MLD state of the BSS being
+reported. With a legacy BSS as the first BSS of each radio and the AP MLD
+affiliated as a later BSS, the partner link was skipped and the Beacon and
+Probe Response frames carried no ML RNR, so an MLD client could only set
+up the link it associated on.
+
+Backport of hostap commit fd46eeefbefc ("RNR: Fix invalid neighbor AP
+MLD state used in RNR element addition"), adapted to this version.
+
+Signed-off-by: Shwetha G K <kshwetha@qti.qualcomm.com>
+---
+--- a/src/ap/ieee802_11.c
++++ b/src/ap/ieee802_11.c
+@@ -8337,14 +8337,14 @@
+ 	bool ap_mld = false;
+ 	u8 *eid = *pos;
+ 
+-#ifdef CONFIG_IEEE80211BE
+-	ap_mld = !!hapd->conf->mld_ap;
+-#endif /* CONFIG_IEEE80211BE */
+-
+ 	if (!bss || !bss->conf || !bss->started ||
+ 	    bss == reporting_hapd || bss->conf->ignore_broadcast_ssid)
+ 		return false;
+ 
++#ifdef CONFIG_IEEE80211BE
++	ap_mld = !!bss->conf->mld_ap;
++#endif /* CONFIG_IEEE80211BE */
++
+ 	if (hostapd_skip_rnr(i, skip_profiles, ap_mld, tbtt_info_len,
+ 			     mld_update, reporting_hapd, bss, &match_idx))
+ 	    return false;
