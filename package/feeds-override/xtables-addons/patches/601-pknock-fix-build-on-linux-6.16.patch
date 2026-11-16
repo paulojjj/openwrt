@@ -1,0 +1,40 @@
+From: be5000
+Subject: pknock: fix build on Linux 6.16+
+
+del_timer() and from_timer() were removed in 6.16; use timer_delete()
+(available since 6.2) and map from_timer() to timer_container_of().
+
+diff -ru a/extensions/pknock/xt_pknock.c b/extensions/pknock/xt_pknock.c
+--- a/extensions/pknock/xt_pknock.c	2026-11-16 15:56:33.435289329 -0300
++++ b/extensions/pknock/xt_pknock.c	2026-11-16 15:56:33.444948845 -0300
+@@ -30,6 +30,12 @@
+ #include "xt_pknock.h"
+ #include "compat_xtables.h"
+ 
++/* Linux 6.16 dropped del_timer() and from_timer(); timer_delete() exists since 6.2 */
++#ifndef from_timer
++#define from_timer(var, callback_timer, timer_fieldname) \
++	timer_container_of(var, callback_timer, timer_fieldname)
++#endif
++
+ enum status {
+ 	ST_INIT = 1,
+ 	ST_MATCHING,
+@@ -296,7 +302,7 @@
+ static void update_rule_gc_timer(struct xt_pknock_rule *rule)
+ {
+ 	if (timer_pending(&rule->timer))
+-		del_timer(&rule->timer);
++		timer_delete(&rule->timer);
+ 	rule->timer.expires = jiffies + msecs_to_jiffies(gc_expir_time);
+ 	add_timer(&rule->timer);
+ }
+@@ -517,7 +523,7 @@
+ 		remove_proc_entry(info->rule_name, pde);
+ 	pr_debug("(D) rule deleted: %s.\n", rule->rule_name);
+ 	if (timer_pending(&rule->timer))
+-		del_timer(&rule->timer);
++		timer_delete(&rule->timer);
+ 	list_del(&rule->head);
+ 	kfree(rule->peer_head);
+ 	kfree(rule);
