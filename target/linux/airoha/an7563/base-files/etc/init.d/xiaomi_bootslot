@@ -1,0 +1,10 @@
+#!/bin/sh /etc/rc.common
+# Confirm a successful boot of the OpenWrt slot to the stock Xiaomi U-Boot,
+# like the stock /etc/init.d/boot_check (also START=99).
+
+START=99
+
+boot() {
+	[ "$(board_name)" = "xiaomi,be5000-stock" ] || return 0
+	/usr/sbin/xiaomi-bootslot confirm
+}
