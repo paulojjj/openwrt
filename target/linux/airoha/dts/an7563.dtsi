@@ -121,6 +121,15 @@
 			opp-hz = /bits/ 64 <500000000>;
 			clock-latency-ns = <100000>;
 			required-opps = <&smcc_opp0>;
+			/*
+			 * A warm reset (PSCI SYSTEM_RESET) does not restore the
+			 * CPU clock, and the Xiaomi BE5000 BL2 switches the CPU
+			 * mux/ARMPLL before the DRAM init: starting from some
+			 * OPPs (e.g. 750 MHz) it often hangs after "HWCONF".
+			 * cpufreq_suspend() at the start of device_shutdown()
+			 * moves the CPUs here on every orderly reboot.
+			 */
+			opp-suspend;
 		};
 
 		opp-550000000 {
