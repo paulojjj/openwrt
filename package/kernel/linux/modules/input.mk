@@ -38,6 +38,23 @@ endef
 $(eval $(call KernelPackage,hid-generic))
 
 
+define KernelPackage/uhid
+  SUBMENU:=$(INPUT_MODULES_MENU)
+  TITLE:=User-space HID device support
+  DEPENDS:=+kmod-hid
+  KCONFIG:=CONFIG_UHID
+  FILES:=$(LINUX_DIR)/drivers/hid/uhid.ko
+  AUTOLOAD:=$(call AutoProbe,uhid)
+endef
+
+define KernelPackage/uhid/description
+ Kernel module that lets user space create HID devices, used by BlueZ
+ for Bluetooth Low Energy HID devices
+endef
+
+$(eval $(call KernelPackage,uhid))
+
+
 define KernelPackage/hid-alps
   SUBMENU:=$(INPUT_MODULES_MENU)
   TITLE:=Alps HID device support
@@ -53,6 +70,38 @@ endef
 
 $(eval $(call KernelPackage,hid-alps))
 
+define KernelPackage/hid-multitouch
+  SUBMENU:=$(INPUT_MODULES_MENU)
+  TITLE:=HID multitouch panel support
+  DEPENDS:=+kmod-hid
+  KCONFIG:=CONFIG_HID_MULTITOUCH
+  FILES:=$(LINUX_DIR)/drivers/hid/hid-multitouch.ko
+  AUTOLOAD:=$(call AutoProbe,hid-multitouch)
+endef
+
+define KernelPackage/hid-multitouch/description
+ Support for HID multitouch touchscreens and touchpads that report
+ more than one contact, on USB, I2C or Bluetooth
+endef
+
+$(eval $(call KernelPackage,hid-multitouch))
+
+define KernelPackage/input-adc-keys
+  SUBMENU:=$(INPUT_MODULES_MENU)
+  TITLE:=ADC Ladder Buttons support
+  DEPENDS:=+kmod-input-core +kmod-iio-core
+  KCONFIG:= \
+	CONFIG_KEYBOARD_ADC \
+	CONFIG_INPUT_KEYBOARD=y
+  FILES:=$(LINUX_DIR)/drivers/input/keyboard/adc-keys.ko
+  AUTOLOAD:=$(call AutoProbe,adc-keys,1)
+endef
+
+define KernelPackage/input-adc-keys/description
+ Buttons/keys input driver for resistor ladder connected on ADC
+endef
+
+$(eval $(call KernelPackage,input-adc-keys))
 
 define KernelPackage/input-core
   SUBMENU:=$(INPUT_MODULES_MENU)
@@ -229,6 +278,25 @@ endef
 $(eval $(call KernelPackage,input-touchscreen-edt-ft5x06))
 
 
+define KernelPackage/input-touchscreen-hynitron-cst816x
+  SUBMENU:=$(INPUT_MODULES_MENU)
+  TITLE:=Hynitron CST816X touchscreen
+  DEPENDS:=+kmod-i2c-core +kmod-input-core
+  KCONFIG:= \
+	CONFIG_INPUT_TOUCHSCREEN=y \
+	CONFIG_TOUCHSCREEN_HYNITRON_CST816X
+  FILES:=$(LINUX_DIR)/drivers/input/touchscreen/hynitron-cst816x.ko
+  AUTOLOAD:=$(call AutoProbe,hynitron-cst816x)
+endef
+
+define KernelPackage/input-touchscreen-hynitron-cst816x/description
+  Kernel module for Hynitron CST816X touchscreen controller
+  used for 240×240 1.28-inch Round LCD Display Module.
+endef
+
+$(eval $(call KernelPackage,input-touchscreen-hynitron-cst816x))
+
+
 define KernelPackage/keyboard-imx
   SUBMENU:=$(INPUT_MODULES_MENU)
   TITLE:=IMX keypad support
@@ -331,3 +399,26 @@ define KernelPackage/input-serio-libps2/description
 endef
 
 $(eval $(call KernelPackage,input-serio-libps2))
+
+define KernelPackage/rc-core
+  SUBMENU:=$(INPUT_MODULES_MENU)
+  TITLE:=Remote Controller support
+  KCONFIG:= \
+	CONFIG_RC_DEVICES=y \
+	CONFIG_RC_CORE
+  FILES:=$(LINUX_DIR)/drivers/media/rc/rc-core.ko
+  AUTOLOAD:=$(call AutoProbe,rc-core)
+  DEPENDS:=+kmod-input-core
+endef
+
+define KernelPackage/rc-core/description
+ Enable support for Remote Controllers on Linux. This is
+ needed in order to support several video capture adapters,
+ standalone IR receivers/transmitters, and RF receivers.
+
+ Enable this option if you have a video capture board even
+ if you don't need IR, as otherwise, you may not be able to
+ compile the driver for your adapter.
+endef
+
+$(eval $(call KernelPackage,rc-core))
