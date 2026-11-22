@@ -38,6 +38,7 @@ __attribute__((unused)) static uint32_t packet_mac_high(volatile uint8_t *p)
 #define RX_HEADER_ALIAS(host) ((volatile uint8_t *)rx_words(host))
 #include "../rro.c.inc"
 #include "../ppe.c.inc"
+#include "../reorder.c.inc"
 #include "../upsplit.c.inc"
 static void map(uint32_t address, size_t length)
 {
@@ -48,7 +49,7 @@ static void map(uint32_t address, size_t length)
 /* One receive round: core 1 starts the pipeline (or finishes earlier
  * records), core 0 produces the records, core 1 consumes them.
  */
-static struct up_front front;
+static struct up_front front = { .reorder_stale = 1 };
 static void receive(void)
 {
 	native_up_back();
@@ -60,7 +61,8 @@ int main(void)
 	volatile uint32_t *q, *data, *ring, *host, *free_ids, *states;
 	volatile uint8_t *packet;
 	map(AN7552_NPU_BASE, 4096);
-	map(0x3e900000, 0x3000);	/* local SRAM: PPE index cache, records */
+	map(0x3e900000, 0x3000);
+	map(AN7552_REORDER_NPU, AN7552_REORDER_SIZE);	/* local SRAM: PPE index cache, records */
 	map(0x44010000, 0xf0000);
 	map(0x441b0000, 0x30000);
 	map(0x442c0000, 0x40000);
