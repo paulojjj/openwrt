@@ -1,0 +1,22 @@
+From: Iscle <albertiscle9@gmail.com>
+Subject: [PATCH] bridger: invalidate member flows when bridge policy changes
+
+Bridge VLAN filtering and protocol changes affect every member port.
+Clear flows throughout the bridge FDB when updating the bridge device,
+including flows between ports that are not attached to its own FDB list.
+
+Signed-off-by: Iscle <albertiscle9@gmail.com>
+---
+--- a/device.c
++++ b/device.c
+@@ -247,6 +247,10 @@ void device_clear_flows(struct device *d
+ 
+ 	list_for_each_entry(f, &dev->fdb_entries, dev_list)
+ 		fdb_clear_flows(f);
++
++	if (dev->br)
++		avl_for_each_element(&dev->br->fdb, f, node)
++			fdb_clear_flows(f);
+ }
+ 
+ void device_clear_vlan_flows(struct device *dev, int vid)
