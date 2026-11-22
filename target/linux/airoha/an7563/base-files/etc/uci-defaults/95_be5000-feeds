@@ -1,0 +1,21 @@
+#!/bin/sh
+# be5000-25.12: apk uses only the official 25.12 repositories. The kernel,
+# the kmods and the per-target packages people need are built into the image
+# (the official servers have no airoha/an7563 target repository, so its line
+# in distfeeds.list would only fail). Older images of this build added our
+# own feed to customfeeds.list: drop it.
+
+. /lib/functions.sh
+
+case "$(board_name)" in
+xiaomi,be5000-stock) ;;
+*) exit 0 ;;
+esac
+
+DIST=/etc/apk/repositories.d/distfeeds.list
+CUSTOM=/etc/apk/repositories.d/customfeeds.list
+
+[ -f "$DIST" ] && sed -i '/\/targets\/airoha\/an7563\//d' "$DIST"
+[ -f "$CUSTOM" ] && sed -i '/be5000-25\.12/d' "$CUSTOM"
+
+exit 0
