@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+/* Bootloader installs ATF here (BL31 resident region, ~256 KiB). */
+/memreserve/ 0x80000000 0x88000;
+
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include "an7563.dtsi"
+
+/ {
+	model = "Xiaomi BE5000 (stock layout)";
+	compatible = "xiaomi,be5000-stock", "airoha,an7563", "airoha,en7581";
+
+	aliases {
+		led-boot = &led_status_orange;
+		led-failsafe = &led_status_orange;
+		led-running = &led_status_blue;
+		led-upgrade = &led_status_orange;
+		serial0 = &uart1;
+	};
+
+	/*
+	 * The stock U-Boot 2014.04 replaces /chosen/bootargs with its own
+	 * string (stock FIT DTB: "root=/dev/mtdblock5 ... init=/sbin/init",
+	 * running DT: the full U-Boot line). That line already carries
+	 * "console=ttyS0,115200n8 earlycon"; kept here for other loaders.
+	 */
+	chosen {
+		bootargs = "console=ttyS0,115200 earlycon";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x20000000>;
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		/* RD18 stock 1.0.91: base-zero GPIO bank, active-low inputs. */
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&an7563_pinctrl 5 GPIO_ACTIVE_LOW>;
+			debounce-interval = <100>;
+		};
+
+		mesh {
+			label = "mesh";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&an7563_pinctrl 12 GPIO_ACTIVE_LOW>;
+			debounce-interval = <100>;
+		};
+	};
+
+	/*
+	 * Stock reserves ATF 0x80000000+256K (covered by the memreserve above),
+	 * npu_binary 0x84000000+1M and ramoops 0x84100000+1M (both inside
+	 * npu-firmware below; PSTORE is not built). Kernel image ends ~0x8189xxxx.
+	 */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		npu_firmware: npu-firmware@84000000 {
+			reg = <0x84000000 0x300000>;	/* firmware ABI 1 (pabragin); ABI 5 needs 0x400000 */
+			no-map;
+		};
+
+		npu_pkt: npu-pkt@84400000 {
+			reg = <0x84400000 0x1600000>;
+			no-map;
+		};
+	};
+
+	pwm-leds {
+		compatible = "pwm-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&status_led_pins>;
+
+		led_status_blue: led-0 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			pwms = <&an7563_pwm 1 4000000 0>;
+			max-brightness = <255>;
+			active-low;
+		};
+
+		led_status_orange: led-1 {
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_STATUS;
+			pwms = <&an7563_pwm 4 4000000 0>;
+			max-brightness = <255>;
+			active-low;
+			default-state = "on";
+		};
+	};
+};
+
+&an7563_pinctrl {
+	gpio-ranges = <&an7563_pinctrl 0 0 28>;
+
+	status_led_pins: status-led-pins {
+		mux {
+			function = "pwm";
+			groups = "gpio1", "gpio4";
+		};
+
+		conf {
+			pins = "gpio1", "gpio4";
+			output-enable;
+		};
+	};
+
+	wifi-enable-hog {
+		/* Stock BL2 drives GPIO 6 high from its embedded environment. */
+		gpio-hog;
+		gpios = <6 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi-enable";
+	};
+};
+
+&an7563_pwm {
+	status = "okay";
+};
+
+&npu {
+	memory-region = <&npu_firmware>, <&npu_pkt>;
+	memory-region-names = "firmware", "pkt";
+	status = "okay";
+};
+
+&pcie0 {
+	ranges = <0x82000000 0 0x20000000 0x20000000 0 0x4000000>;
+	status = "okay";
+
+	pcie@0,0 {
+		device_type = "pci";
+		reg = <0x0000 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		wifi@0,0 {
+			compatible = "pci14c3,7992";
+			airoha,npu = <&npu>;
+			airoha,eth = <&eth>;
+			reg = <0x0000 0 0 0 0>;
+			nvmem-cells = <&wifi_eeprom>;
+			nvmem-cell-names = "eeprom";
+		};
+	};
+};
+
+&pcie1 {
+	ranges = <0x82000000 0 0x24000000 0x24000000 0 0x4000000>;
+	status = "okay";
+};
+
+&eth {
+	status = "okay";
+};
+
+&gdm1 {
+	nvmem-cells = <&macaddr_lan 0>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+};
+
+/*
+ * The SPI-NAND is probed with CONFIG_MTD_NAND_MTK_BMT_READ_ONLY: the
+ * Airoha BMT layer only loads the stock BMT/BBT (refusing the chip if they
+ * are missing), never remaps and never writes its tables or bad-block
+ * markers. Writes and erases are rejected with -EROFS unless their
+ * physical range is inside one airoha,bmt-write-window: tclinux_slave (the
+ * OpenWrt slot) and the first block of u-boot-env (the 64 KiB env plus the
+ * rest of its 128 KiB erase block), so fw_setenv can update the miwifi
+ * dual-boot flags the same way the stock firmware does on every boot.
+ * A failing block there returns an error instead of being remapped.
+ * Everything else is read-only.
+ */
+&snfi {
+	status = "okay";
+};
+
+&spi_nand {
+	airoha,bmt;
+	/* env block of u-boot-env, and tclinux_slave (partition@2a00000) */
+	airoha,bmt-write-window = <0x80000 0x20000>, <0x2a00000 0x2400000>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bootloader";
+			reg = <0x0 0x80000>;
+			read-only;
+		};
+
+		partition@80000 {
+			/* writable only in the env block (see bmt-write-window) */
+			label = "u-boot-env";
+			reg = <0x80000 0x80000>;
+		};
+
+		partition@100000 {
+			label = "bdata";
+			reg = <0x100000 0x80000>;
+			read-only;
+
+			/*
+			 * Factory data in U-Boot env format (CRC over 64 KiB).
+			 * Same MACs as u-boot-env, which xmir-patcher modified.
+			 */
+			nvmem-layout {
+				compatible = "u-boot,env";
+				env-size = <0x10000>;
+
+				macaddr_lan: ethaddr {
+					compatible = "mac-base";
+					#nvmem-cell-cells = <1>;
+				};
+
+				macaddr_wan: ethaddr_wan {
+					compatible = "mac-base";
+					#nvmem-cell-cells = <1>;
+				};
+			};
+		};
+
+		partition@180000 {
+			label = "Factory";
+			reg = <0x180000 0x400000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				wifi_eeprom: eeprom@0 {
+					reg = <0x0 0x1e00>;
+				};
+			};
+		};
+
+		partition@580000 {
+			label = "crash";
+			reg = <0x580000 0x40000>;
+			read-only;
+		};
+
+		partition@5c0000 {
+			label = "crash_log";
+			reg = <0x5c0000 0x40000>;
+			read-only;
+		};
+
+		partition@600000 {
+			label = "tclinux";
+			reg = <0x600000 0x2400000>;
+			read-only;
+		};
+
+		partition@2a00000 {
+			compatible = "denx,fit";
+			label = "tclinux_slave";
+			reg = <0x2a00000 0x2400000>;
+			openwrt,fit-offset = <0x2100>;
+		};
+
+		partition@4e00000 {
+			label = "overlay";
+			reg = <0x4e00000 0x2000000>;
+			read-only;
+		};
+
+		/*
+		 * Stock boot log: 0x6c00000-0x7000000 "art", overlapping the last
+		 * 2 MiB of "overlay" (stock DT has reg 0xffffffff, dynamic). Offsets
+		 * may be logical (after EcoNet BMT remap): to be checked in phase 4.
+		 */
+		partition@6c00000 {
+			label = "art";
+			reg = <0x6c00000 0x400000>;
+			read-only;
+		};
+	};
+};
+
+&hsgmii_pcs {
+	status = "okay";
+};
+
+&gsw_mdio {
+	phy_2p5g: ethernet-phy@f {
+		compatible = "ethernet-phy-id03a2.a411";
+		reg = <15>;
+		reset-gpios = <&an7563_pinctrl 13 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <1000000>;
+		reset-deassert-us = <100000>;
+	};
+};
+
+&gdm2 {
+	nvmem-cells = <&macaddr_wan 0>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+	phy-handle = <&phy_2p5g>;
+};
+
+&switch {
+	status = "okay";
+};
+
+&gsw_port1 {
+	label = "lan1";
+	status = "okay";
+};
+
+&gsw_port2 {
+	label = "lan2";
+	status = "okay";
+};
+
+&gsw_port3 {
+	label = "lan3";
+	status = "okay";
+};
