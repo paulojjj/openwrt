@@ -231,11 +231,10 @@ static int up_front_one(struct up_front_batch *b, volatile uint32_t *rec)
 		SPLIT_ST(&rec[UR_CLASS], UR_ERROR);
 		return UP_ERROR_RECORD;
 	}
-	/* Header words are read through the cached alias without invalidating
-	 * the cache first. The free list is a FIFO of AN7552_RX_BUFFER_COUNT
-	 * (6144) tokens, so a released buffer is reused only after every other
-	 * buffer has been; by then its old lines have long been evicted.
+	/* Header words are read through the cached alias, after discarding
+	 * this core's lines of the buffer (rx_discard()).
 	 */
+	rx_discard(d0, length);
 	pv_init(&view, RX_HEADER_ALIAS(d0), length);
 	/* A buffer after a non-final one continues the previous MPDU. */
 	if (b->chain)

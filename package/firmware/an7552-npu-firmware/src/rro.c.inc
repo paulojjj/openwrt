@@ -9,6 +9,29 @@ static volatile uint32_t *rx_words(uint32_t host)
 #define RX_HEADER_ALIAS(host) ((volatile uint8_t *)(uintptr_t)(host))
 #endif
 
+/* Lines of an earlier use of a receive buffer can still be in this core's
+ * L1: buffers forwarded by the PPE never pass through the cache, so the FIFO
+ * reuse of the 6144 tokens does not evict them (stale bytes reached Linux and
+ * the header parser under mixed traffic). The NPU cores are Rocket (marchid
+ * 1) with 64-byte lines and CDISCARD.D.L1; the firmware never writes the
+ * cached alias, so its lines are always clean and can be dropped. Discard
+ * every line of [host, host + length) before reading through the alias.
+ */
+static inline void rx_discard(uint32_t host, uint32_t length)
+{
+#if defined(__riscv)
+	barrier();
+	for (uint32_t line = host & ~63U; line < host + length; line += 64) {
+		register uint32_t a0 __asm__("a0") = line;
+		__asm__ volatile(".word 0xFC250073" ::"r"(a0) : "memory");
+	}
+	barrier();
+#else
+	(void)host;
+	(void)length;
+#endif
+}
+
 #ifndef RX_STATE_MIRROR
 #define RX_STATE_MIRROR 1
 #endif
@@ -142,10 +165,9 @@ static int rx_deliver_words(uint32_t token, uint32_t band,
 	volatile uint32_t *q =
 		(void *)(uintptr_t)(AN7552_NPU_BASE + AN7552_RRO_CONTROL);
 	volatile uint32_t *data, *host, *completion, *sidecar;
-	/* Read the frame through the cached alias, like the header parser:
-	 * buffers are reused in FIFO order of 6144 tokens, so no line of an
-	 * earlier use is still cached. A cache line costs one DDR access
-	 * instead of one per word.
+	/* Read the frame through the cached alias (one DDR access per line
+	 * instead of one per word), after discarding this core's lines of the
+	 * buffer: see rx_discard().
 	 */
 	const volatile uint8_t *packet =
 		RX_HEADER_ALIAS(AN7552_RX_BUFFER_HOST + token * 2048);
@@ -169,6 +191,7 @@ static int rx_deliver_words(uint32_t token, uint32_t band,
 	sidecar[0] = saved[4];
 	sidecar[1] = saved[5];
 	sidecar[2] = ppe_info;
+	rx_discard(AN7552_RX_BUFFER_HOST + token * 2048, length);
 	if (!(((uintptr_t)packet | (uintptr_t)destination) & 3))
 		for (; copied + 4 <= length; copied += 4)
 			*(volatile uint32_t *)(destination + copied) =
