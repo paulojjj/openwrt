@@ -106,6 +106,7 @@ static uint32_t read32(uint32_t address)
 			*(volatile uint32_t *)(uintptr_t)(AN7552_STATION_NPU + \
 							  64) = 0;            \
 	} while (0)
+#include "../reorder.c.inc"
 #include "../upsplit.c.inc"
 
 static const struct {
@@ -114,6 +115,7 @@ static const struct {
 } regions[] = {
 	{ AN7552_NPU_BASE, 4096 },
 	{ 0x3e900000, 0x3000 },		/* local SRAM: PPE cache, records */
+	{ AN7552_REORDER_NPU, AN7552_REORDER_SIZE },
 	{ 0x44110000, 0xa0000 },
 	{ 0x441b0000, 0x30000 },
 	{ 0x442a0000, 0x10000 },
@@ -127,7 +129,7 @@ static const struct {
 	{ 0x1fb50000, 4096 },
 };
 
-static struct up_front front;
+static struct up_front front = { .reorder_stale = 1 };
 
 static void front_call(void)
 {
@@ -169,6 +171,7 @@ static void reset(void)
 	for (unsigned int i = 0; i < sizeof(regions) / sizeof(regions[0]); i++)
 		memset((void *)(uintptr_t)regions[i].address, 0, regions[i].length);
 	memset(&front, 0, sizeof(front));
+	front.reorder_stale = 1;
 	revoke_after_identity = 0;
 	ppe_ready = 0;
 	q[0] = 0x89010000;

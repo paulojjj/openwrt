@@ -199,6 +199,7 @@ static void check_forward(uint32_t fast, uint32_t wcid,
 #define RX_HEADER_ALIAS(host) ((volatile uint8_t *)rx_words(host))
 #include "../rro.c.inc"
 #include "../ppe.c.inc"
+#include "../reorder.c.inc"
 #include "../upsplit.c.inc"
 
 #define N AN7552_RX_RING_COUNT
@@ -563,7 +564,7 @@ static void pn_request(uint32_t op, uint32_t enable)
 }
 
 /* ---- the harts */
-static struct up_front front;
+static struct up_front front = { .reorder_stale = 1 };
 
 static void core0_step(void)
 {
@@ -823,6 +824,7 @@ int main(void)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	map(AN7552_NPU_BASE, 4096);
 	map(0x3e900000, 0x3000);
+	map(AN7552_REORDER_NPU, AN7552_REORDER_SIZE);
 	map(0x44110000, 0xa0000);
 	map(0x441b0000, 0x30000);
 	map(0x442a0000, 0x10000);

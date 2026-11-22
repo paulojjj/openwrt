@@ -33,6 +33,7 @@ static uint32_t read32(uint32_t address)
 #define RX_HEADER_ALIAS(host) ((volatile uint8_t *)rx_words(host))
 #include "../rro.c.inc"
 #include "../ppe.c.inc"
+#include "../reorder.c.inc"
 #include "../upsplit.c.inc"
 
 static void map(uint32_t address, size_t length)
@@ -97,6 +98,7 @@ int main(void)
 	(void)native_ppe_submit;
 	map(AN7552_NPU_BASE, 4096);
 	map(0x3e900000, 0x3000);
+	map(AN7552_REORDER_NPU, AN7552_REORDER_SIZE);
 	map(0x442f0000, 0x10000);
 	map(0x1fb50000, 4096);
 	ppe()[0] = 2;
