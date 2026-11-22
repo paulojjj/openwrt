@@ -1,0 +1,172 @@
+From: Paulo <paulojjj@gmail.com>
+Subject: [PATCH] mtd: nand: mtk_bmt: add strict read-only mode
+
+Add CONFIG_MTD_NAND_MTK_BMT_READ_ONLY. When enabled, the BMT layer
+attaches without any write path to the flash:
+
+- the saved low-level _write_oob/_erase/_block_markbad used by the
+  BMT code (table save/create, remap copy, pool erase, markbad) and
+  the MTD-facing ops are replaced by stubs returning -EROFS;
+- OTP write/lock/erase ops are dropped and MTD_WRITEABLE is cleared
+  on the chip, so every partition is read-only as well;
+- no block is ever remapped (read errors are reported, not repaired);
+- the write-capable debugfs entries are not created;
+- airoha_bmt refuses the device (-ENODEV) instead of reconstructing
+  or creating BMT/BBT tables when they are not found on flash.
+
+Used to bring up boards whose bootloader owns the BMT/BBT and has no
+recovery path below it.
+
+Signed-off-by: Paulo <paulojjj@gmail.com>
+---
+--- a/drivers/mtd/nand/Kconfig
++++ b/drivers/mtd/nand/Kconfig
+@@ -50,6 +50,18 @@
+ 	bool "Support MediaTek NAND Bad-block Management Table"
+ 	default n
+ 
++config MTD_NAND_MTK_BMT_READ_ONLY
++	bool "Never write to NAND devices handled by the BMT layer"
++	depends on MTD_NAND_MTK_BMT
++	default n
++	help
++	  Attach the BMT/BBT translation layer in strictly read-only mode:
++	  write, erase, markbad and OTP write/lock are rejected with -EROFS
++	  below the MTD core, no block is ever remapped, MTD_WRITEABLE is
++	  cleared on the chip (and thus on every partition), and the probe
++	  fails instead of creating or reconstructing tables when the
++	  on-flash tables cannot be found.
++
+ config MTD_NAND_ECC_MXIC
+ 	bool "Macronix external hardware ECC engine"
+ 	depends on HAS_IOMEM
+--- a/drivers/mtd/nand/airoha_bmt.c
++++ b/drivers/mtd/nand/airoha_bmt.c
+@@ -897,19 +897,33 @@
+ 	/* Load BMT first so reconstruct_bbt() can exclude blocks already
+ 	 * tracked by the BMT (matching ATF's is_badblock_raw() filter).
+ 	 */
+-	if (load_bmt())
+-		reconstruct_bmt();
+-	if (load_bbt())
+-		reconstruct_bbt();
++	if (IS_ENABLED(CONFIG_MTD_NAND_MTK_BMT_READ_ONLY)) {
++		/* Never reconstruct or create tables: refuse the device. */
++		if (load_bmt()) {
++			pr_err("airoha-bmt: read-only: no valid BMT, refusing NAND\n");
++			return -ENODEV;
++		}
++		if (load_bbt()) {
++			pr_err("airoha-bmt: read-only: no valid BBT, refusing NAND\n");
++			return -ENODEV;
++		}
++	} else {
++		if (load_bmt())
++			reconstruct_bmt();
++		if (load_bbt())
++			reconstruct_bbt();
++	}
+ 
+ 	build_pbbt();
+ 
+ 	bmtd.mtd->size = (u64)ctx.logic_blks << bmtd.blk_shift;
+ 	bmtd.bmt_pgs = DIV_ROUND_UP(sizeof(*ctx.bmt), bmtd.pg_size);
+ 
+-	ret = airoha_create_tables();
+-	if (ret)
+-		return ret;
++	if (!IS_ENABLED(CONFIG_MTD_NAND_MTK_BMT_READ_ONLY)) {
++		ret = airoha_create_tables();
++		if (ret)
++			return ret;
++	}
+ 
+ 	pr_info("airoha-bmt: total=%u system=%u pool=%u logic=%u BBT@%d BMT@%d\n",
+ 		ctx.total_blks, ctx.system_blks, ctx.pool_blks, ctx.logic_blks,
+--- a/drivers/mtd/nand/mtk_bmt.c
++++ b/drivers/mtd/nand/mtk_bmt.c
+@@ -99,11 +99,41 @@
+ 	return false;
+ }
+ 
++/* -------- Read-only mode -------- */
++static int mtk_bmt_ro_write_oob(struct mtd_info *mtd, loff_t to,
++				struct mtd_oob_ops *ops)
++{
++	pr_err_ratelimited("mtk-bmt: read-only: write at 0x%llx blocked\n",
++			   (unsigned long long)to);
++	return -EROFS;
++}
++
++static int mtk_bmt_ro_erase(struct mtd_info *mtd, struct erase_info *instr)
++{
++	pr_err_ratelimited("mtk-bmt: read-only: erase at 0x%llx blocked\n",
++			   (unsigned long long)instr->addr);
++	instr->fail_addr = MTD_FAIL_ADDR_UNKNOWN;
++	return -EROFS;
++}
++
++static int mtk_bmt_ro_block_markbad(struct mtd_info *mtd, loff_t ofs)
++{
++	pr_err_ratelimited("mtk-bmt: read-only: markbad at 0x%llx blocked\n",
++			   (unsigned long long)ofs);
++	return -EROFS;
++}
++
+ static bool
+ mtk_bmt_remap_block(u32 block, u32 mapped_block, int copy_len)
+ {
+ 	int start, end;
+ 
++	if (IS_ENABLED(CONFIG_MTD_NAND_MTK_BMT_READ_ONLY)) {
++		pr_err_ratelimited("mtk-bmt: read-only: remap of block %u (phys %u) blocked\n",
++				   block, mapped_block);
++		return false;
++	}
++
+ 	if (!mapping_block_in_range(block, &start, &end))
+ 		return false;
+ 
+@@ -381,6 +411,27 @@
+ 	mtd->_erase = airoha_locked_mtd_erase;
+ 	mtd->_block_isbad = airoha_locked_block_isbad;
+ 	mtd->_block_markbad = airoha_locked_block_markbad;
++
++	if (!IS_ENABLED(CONFIG_MTD_NAND_MTK_BMT_READ_ONLY))
++		return;
++
++	/* Cut every write path twice: the saved low-level ops used by the
++	 * BMT code itself (table save/create, remap copy, pool erase, markbad)
++	 * and the ops the MTD core calls. The originals are dropped, so not
++	 * even mtk_bmt_detach() can bring them back.
++	 */
++	bmtd._write_oob = mtk_bmt_ro_write_oob;
++	bmtd._erase = mtk_bmt_ro_erase;
++	bmtd._block_markbad = mtk_bmt_ro_block_markbad;
++	mtd->_write_oob = mtk_bmt_ro_write_oob;
++	mtd->_erase = mtk_bmt_ro_erase;
++	mtd->_block_markbad = mtk_bmt_ro_block_markbad;
++	mtd->_write_user_prot_reg = NULL;
++	mtd->_lock_user_prot_reg = NULL;
++	mtd->_erase_user_prot_reg = NULL;
++	mtd->flags &= ~MTD_WRITEABLE;
++	pr_info("mtk-bmt: read-only mode, all writes to %s blocked\n",
++		mtd->name ? mtd->name : "nand");
+ }
+ 
+ static int mtk_bmt_debug_repair(void *data, u64 val)
+@@ -493,9 +544,11 @@
+ 	if (!dir)
+ 		return;
+ 
+-	debugfs_create_file_unsafe("repair", S_IWUSR, dir, NULL, &fops_repair);
+-	debugfs_create_file_unsafe("mark_good", S_IWUSR, dir, NULL, &fops_mark_good);
+-	debugfs_create_file_unsafe("mark_bad", S_IWUSR, dir, NULL, &fops_mark_bad);
++	if (!IS_ENABLED(CONFIG_MTD_NAND_MTK_BMT_READ_ONLY)) {
++		debugfs_create_file_unsafe("repair", S_IWUSR, dir, NULL, &fops_repair);
++		debugfs_create_file_unsafe("mark_good", S_IWUSR, dir, NULL, &fops_mark_good);
++		debugfs_create_file_unsafe("mark_bad", S_IWUSR, dir, NULL, &fops_mark_bad);
++	}
+ 	debugfs_create_file_unsafe("debug", S_IWUSR, dir, NULL, &fops_debug);
+ }
+ 

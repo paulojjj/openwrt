@@ -1,0 +1,189 @@
+From: Paulo <paulojjj@gmail.com>
+Subject: [PATCH] mtd: nand: mtk_bmt: allow a physical write window in read-only mode
+
+With CONFIG_MTD_NAND_MTK_BMT_READ_ONLY every write path is cut. Add an
+optional device-tree property on the NAND node:
+
+  airoha,bmt-write-window = <start size> [, <start size> ...];
+
+with up to four windows. When present (block aligned, inside the chip),
+the low-level write and erase stubs pass a request to the chip only if
+its PHYSICAL range lies entirely inside one window; anything else still
+gets -EROFS. One invalid entry disables all windows. Remapping,
+markbad, OTP writes and BMT/BBT table writes remain disabled, so a bad
+block inside the window simply fails the operation and the error goes to
+the caller (UBI/JFFS2/mtd). The bootloader-owned tables are never touched.
+
+Without the property the behaviour is unchanged (fully read-only, chip
+not MTD_WRITEABLE).
+
+Signed-off-by: Paulo <paulojjj@gmail.com>
+---
+--- a/drivers/mtd/nand/Kconfig
++++ b/drivers/mtd/nand/Kconfig
+@@ -62,6 +62,12 @@
+ 	  fails instead of creating or reconstructing tables when the
+ 	  on-flash tables cannot be found.
+ 
++	  A device-tree property "airoha,bmt-write-window = <start size>"
++	  (up to four <start size> pairs) on the NAND node re-enables
++	  writes and erases whose physical range lies entirely inside one
++	  window (block aligned). Remap, markbad and table writes stay
++	  disabled: an error inside a window is returned to the caller.
++
+ config MTD_NAND_ECC_MXIC
+ 	bool "Macronix external hardware ECC engine"
+ 	depends on HAS_IOMEM
+--- a/drivers/mtd/nand/mtk_bmt.c
++++ b/drivers/mtd/nand/mtk_bmt.c
+@@ -100,9 +100,48 @@
+ }
+ 
+ /* -------- Read-only mode -------- */
++
++/*
++ * Optional physical write windows ("airoha,bmt-write-window" = <start size>
++ * [, <start size> ...], in bytes, block aligned, at most
++ * MTK_BMT_RO_MAX_WIN). Writes and erases whose PHYSICAL range lies entirely
++ * inside one window are passed to the chip; everything else is rejected.
++ * A window never enables remapping, markbad or table writes: a failing
++ * block inside it just returns the error to the caller.
++ */
++#define MTK_BMT_RO_MAX_WIN	4
++static u64 ro_win_start[MTK_BMT_RO_MAX_WIN], ro_win_end[MTK_BMT_RO_MAX_WIN];
++static int ro_win_count;
++static int (*ro_orig_write_oob)(struct mtd_info *, loff_t, struct mtd_oob_ops *);
++static int (*ro_orig_erase)(struct mtd_info *, struct erase_info *);
++
++static bool mtk_bmt_ro_in_window(u64 addr, u64 len)
++{
++	int i;
++
++	if (!len)
++		return false;
++
++	for (i = 0; i < ro_win_count; i++)
++		if (addr >= ro_win_start[i] && addr < ro_win_end[i] &&
++		    len <= ro_win_end[i] - addr)
++			return true;
++
++	return false;
++}
++
+ static int mtk_bmt_ro_write_oob(struct mtd_info *mtd, loff_t to,
+ 				struct mtd_oob_ops *ops)
+ {
++	size_t span = ops->len;
++
++	/* OOB-only writes cover at least one page. */
++	if (!span)
++		span = mtd->writesize;
++	if (ro_orig_write_oob && mtk_bmt_ro_in_window(to, span) &&
++	    (to & (mtd->erasesize - 1)) + span <= mtd->erasesize)
++		return ro_orig_write_oob(mtd, to, ops);
++
+ 	pr_err_ratelimited("mtk-bmt: read-only: write at 0x%llx blocked\n",
+ 			   (unsigned long long)to);
+ 	return -EROFS;
+@@ -110,6 +149,11 @@
+ 
+ static int mtk_bmt_ro_erase(struct mtd_info *mtd, struct erase_info *instr)
+ {
++	if (ro_orig_erase && mtk_bmt_ro_in_window(instr->addr, instr->len) &&
++	    instr->len == mtd->erasesize &&
++	    !(instr->addr & (mtd->erasesize - 1)))
++		return ro_orig_erase(mtd, instr);
++
+ 	pr_err_ratelimited("mtk-bmt: read-only: erase at 0x%llx blocked\n",
+ 			   (unsigned long long)instr->addr);
+ 	instr->fail_addr = MTD_FAIL_ADDR_UNKNOWN;
+@@ -397,6 +441,49 @@
+ 	return ret;
+ }
+ 
++static void mtk_bmt_ro_setup_window(struct mtd_info *mtd)
++{
++	struct device_node *np = mtd_get_of_node(mtd);
++	u32 win[2 * MTK_BMT_RO_MAX_WIN];
++	int i, n;
++
++	ro_win_count = 0;
++	ro_orig_write_oob = NULL;
++	ro_orig_erase = NULL;
++
++	if (!np)
++		return;
++
++	n = of_property_count_u32_elems(np, "airoha,bmt-write-window");
++	if (n <= 0)
++		return;
++
++	/* All or nothing: one bad entry disables every window. */
++	if (n % 2 || n > (int)ARRAY_SIZE(win) ||
++	    of_property_read_u32_array(np, "airoha,bmt-write-window", win, n)) {
++		pr_err("mtk-bmt: read-only: invalid write window list, ignored\n");
++		return;
++	}
++
++	for (i = 0; i < n; i += 2) {
++		if (!win[i + 1] ||
++		    (win[i] | win[i + 1]) & (mtd->erasesize - 1) ||
++		    (u64)win[i] + win[i + 1] > mtd->size) {
++			pr_err("mtk-bmt: read-only: invalid write window 0x%x+0x%x, all ignored\n",
++			       win[i], win[i + 1]);
++			return;
++		}
++	}
++
++	for (i = 0; i < n; i += 2) {
++		ro_win_start[i / 2] = win[i];
++		ro_win_end[i / 2] = (u64)win[i] + win[i + 1];
++	}
++	ro_win_count = n / 2;
++	ro_orig_write_oob = bmtd._write_oob;
++	ro_orig_erase = bmtd._erase;
++}
++
+ static void
+ mtk_bmt_replace_ops(struct mtd_info *mtd)
+ {
+@@ -417,18 +504,35 @@
+ 
+ 	/* Cut every write path twice: the saved low-level ops used by the
+ 	 * BMT code itself (table save/create, remap copy, pool erase, markbad)
+-	 * and the ops the MTD core calls. The originals are dropped, so not
+-	 * even mtk_bmt_detach() can bring them back.
++	 * and the ops the MTD core calls. The originals are only kept in
++	 * ro_orig_*, reachable solely through the window check, so not even
++	 * mtk_bmt_detach() can bring them back.
+ 	 */
++	mtk_bmt_ro_setup_window(mtd);
+ 	bmtd._write_oob = mtk_bmt_ro_write_oob;
+ 	bmtd._erase = mtk_bmt_ro_erase;
+ 	bmtd._block_markbad = mtk_bmt_ro_block_markbad;
+-	mtd->_write_oob = mtk_bmt_ro_write_oob;
+-	mtd->_erase = mtk_bmt_ro_erase;
+ 	mtd->_block_markbad = mtk_bmt_ro_block_markbad;
+ 	mtd->_write_user_prot_reg = NULL;
+ 	mtd->_lock_user_prot_reg = NULL;
+ 	mtd->_erase_user_prot_reg = NULL;
++
++	if (ro_orig_write_oob) {
++		/* MTD ops go through the BMT translation (no remap) and end
++		 * at the window-checked low-level ops above.
++		 */
++		int i;
++
++		for (i = 0; i < ro_win_count; i++)
++			pr_info("mtk-bmt: read-only mode, writes to %s allowed only in phys 0x%llx-0x%llx (no remap)\n",
++				mtd->name ? mtd->name : "nand",
++				(unsigned long long)ro_win_start[i],
++				(unsigned long long)ro_win_end[i] - 1);
++		return;
++	}
++
++	mtd->_write_oob = mtk_bmt_ro_write_oob;
++	mtd->_erase = mtk_bmt_ro_erase;
+ 	mtd->flags &= ~MTD_WRITEABLE;
+ 	pr_info("mtk-bmt: read-only mode, all writes to %s blocked\n",
+ 		mtd->name ? mtd->name : "nand");
