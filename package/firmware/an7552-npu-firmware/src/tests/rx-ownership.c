@@ -62,7 +62,7 @@ int main(void)
 	volatile uint8_t *packet;
 	map(AN7552_NPU_BASE, 4096);
 	map(0x3e900000, 0x3000);
-	map(AN7552_REORDER_NPU, AN7552_REORDER_SIZE);	/* local SRAM: PPE index cache, records */
+	map(AN7552_REORDER_HOST, AN7552_REORDER_SIZE);	/* local SRAM: PPE index cache, records */
 	map(0x44010000, 0xf0000);
 	map(0x441b0000, 0x30000);
 	map(0x442c0000, 0x40000);

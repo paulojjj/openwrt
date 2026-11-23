@@ -35,9 +35,14 @@
 #define RO_IDLE 68600000U	/* sequence restart after about 100 ms idle */
 #define RO_STATE_SRAM 0x3e901820U
 #define RO_SN_MASK 4095U
-/* DRAM (uncached): pool entries, then per-session slot lists. */
-#define RO_POOL_NPU AN7552_REORDER_NPU
-#define RO_SLOT_NPU (AN7552_REORDER_NPU + RO_POOL * 16)
+/* DRAM through the cached alias, like the stack: pool entries, then
+ * per-session slot lists. Only core 0 reads or writes this area (no DMA, no
+ * Linux), and it reads only entries and slots it wrote before (the occupied
+ * map in SRAM guards every read), so the cache cannot return stale data.
+ * Uncached, a held frame cost ~10 DDR accesses of ~80 cycles.
+ */
+#define RO_POOL_NPU AN7552_REORDER_HOST
+#define RO_SLOT_NPU (AN7552_REORDER_HOST + RO_POOL * 16)
 
 struct ro_desc {
 	uint32_t d0, d1, d2, d3;
@@ -57,11 +62,16 @@ struct ro_session {
 	uint32_t used;
 	uint32_t cookie;	/* replay entry word 1 when the session started */
 	uint32_t seen;		/* cycle count of the last frame */
+	uint32_t epoch;		/* key-change epoch when cookie was read */
 	uint32_t map[RO_WINDOW / 32]; /* occupied slots */
 };
 
 struct ro_state {
 	uint32_t free_count, deferred, stamp;
+	/* Hot path: any session may have frames to pass on; last session hit;
+	 * the key-change epoch of this batch (US_EPOCH); last ro_tick() scan.
+	 */
+	uint32_t any_ready, last, epoch, tick_at;
 	struct ro_desc pending;
 	uint16_t free_stack[RO_POOL];
 	struct ro_session s[RO_SESSIONS];
@@ -139,6 +149,9 @@ static void ro_reset(void)
 	r->free_count = RO_POOL;
 	r->deferred = 0;
 	r->stamp = 0;
+	r->any_ready = 0;
+	r->last = 0;
+	r->tick_at = 0;
 	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
 		struct ro_session *s = &r->s[i];
 
@@ -191,7 +204,9 @@ static int ro_classify(struct pkt_view *view, const struct ro_desc *d,
 	*key = (w1 & 4095) << 4 | tid;
 	*sn = (seq & 65535) >> 4;
 	*agg = pv_get32(view, 16) & 3;
+#ifdef RO_HOT_STATS
 	RO_STAT[RO_ST_REORDERABLE]++;
+#endif
 	if (reason == 1)
 		RO_STAT[RO_ST_REPEAT]++;
 	else if (reason == 2)
@@ -199,24 +214,48 @@ static int ro_classify(struct pkt_view *view, const struct ro_desc *d,
 	return 1;
 }
 
+/* The replay entry word 1 changes on every key install of the station; it
+ * is re-read (uncached DDR) only when the key-change epoch moved.
+ */
+static void ro_found(struct ro_session *s, uint32_t key, uint32_t sn,
+		     uint32_t now)
+{
+	struct ro_state *r = ro();
+
+	s->used = ++r->stamp;
+	/* A new key or a long pause can restart the sequence. */
+	if (!s->held && !s->ready && !s->blocked) {
+		uint32_t cookie = s->cookie;
+
+		if (s->epoch != r->epoch) {
+			cookie = pn_entry(key >> 4)[1];
+			s->epoch = r->epoch;
+		}
+		if (s->cookie != cookie || now - s->seen > RO_IDLE) {
+			RO_STAT[RO_ST_RESYNC]++;
+			s->head = sn;
+			s->cookie = cookie;
+		}
+	}
+	s->seen = now;
+}
+
 static struct ro_session *ro_session(uint32_t key, uint32_t sn)
 {
 	struct ro_state *r = ro();
 	struct ro_session *s, *victim = 0;
-	uint32_t cookie = pn_entry(key >> 4)[1], now = ro_now();
+	uint32_t now = ro_now();
 
+	s = &r->s[r->last];
+	if (s->in_use && s->key == key) {
+		ro_found(s, key, sn, now);
+		return s;
+	}
 	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
 		s = &r->s[i];
 		if (s->in_use && s->key == key) {
-			s->used = ++r->stamp;
-			/* A new key or a long pause can restart the sequence. */
-			if (!s->held && !s->ready && !s->blocked &&
-			    (s->cookie != cookie || now - s->seen > RO_IDLE)) {
-				RO_STAT[RO_ST_RESYNC]++;
-				s->head = sn;
-				s->cookie = cookie;
-			}
-			s->seen = now;
+			r->last = i;
+			ro_found(s, key, sn, now);
 			return s;
 		}
 	}
@@ -239,8 +278,10 @@ static struct ro_session *ro_session(uint32_t key, uint32_t sn)
 	victim->held = 0;
 	victim->ready = victim->flushing = victim->blocked = 0;
 	victim->used = ++r->stamp;
-	victim->cookie = cookie;
+	victim->cookie = pn_entry(key >> 4)[1];
+	victim->epoch = r->epoch;
 	victim->seen = now;
+	r->last = victim - r->s;
 	return victim;
 }
 
@@ -250,6 +291,7 @@ static void ro_flush(struct ro_session *s, uint32_t end)
 	s->flush_end = end & RO_SN_MASK;
 	s->flushing = 1;
 	s->ready = 1;
+	ro()->any_ready = 1;
 	s->blocked = 0;
 }
 
@@ -274,14 +316,23 @@ static uint32_t ro_first_held(struct ro_session *s)
 static void ro_unblock(struct ro_session *s)
 {
 	s->blocked = 0;
-	if (s->held && ro_occupied(s, s->head))
+	if (s->held && ro_occupied(s, s->head)) {
 		s->ready = 1;
+		ro()->any_ready = 1;
+	}
 }
+
+/* The timeouts are 1 ms and more: scan at most every ~100 us. */
+#define RO_TICK 68600U
 
 static void ro_tick(void)
 {
 	struct ro_state *r = ro();
 	uint32_t now = ro_now();
+
+	if (now - r->tick_at < RO_TICK)
+		return;
+	r->tick_at = now;
 
 	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
 		struct ro_session *s = &r->s[i];
@@ -303,12 +354,19 @@ static void ro_tick(void)
 static int ro_release(struct ro_desc *out)
 {
 	struct ro_state *r = ro();
+	uint32_t still = 0;
 
+	if (!r->any_ready)
+		return 0;
 	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
 		struct ro_session *s = &r->s[i];
 
-		if (!s->ready || s->blocked)
+		if (!s->ready)
 			continue;
+		if (s->blocked) {
+			still = 1;
+			continue;
+		}
 		for (uint32_t step = 0; step <= RO_WINDOW; step++) {
 			if (ro_occupied(s, s->head)) {
 				volatile uint16_t *slot = ro_slot(s, s->head);
@@ -355,6 +413,7 @@ static int ro_release(struct ro_desc *out)
 		if (s->held)
 			s->since = ro_now();
 	}
+	r->any_ready = still;
 	return 0;
 }
 
@@ -368,8 +427,10 @@ static void ro_advance(struct ro_session *s, uint32_t sn, uint32_t agg)
 	s->blocked = agg == 3 || agg == 2;
 	if (s->blocked)
 		s->block_since = ro_now();
-	if (s->held && ro_occupied(s, s->head))
+	if (s->held && ro_occupied(s, s->head)) {
 		s->ready = 1;
+		ro()->any_ready = 1;
+	}
 }
 
 static int ro_hold(struct ro_session *s, struct ro_desc *d,
@@ -462,8 +523,10 @@ static int ro_admit(struct pkt_view *view, struct ro_desc *d)
 			return ro_hold(s, d, sn, agg);
 		if (s->held)
 			RO_STAT[RO_ST_FILLED]++;
+#ifdef RO_HOT_STATS
 		else
 			RO_STAT[RO_ST_IN_ORDER]++;
+#endif
 		ro_accept(d);
 		ro_advance(s, sn, agg);
 		return RO_EMIT;
