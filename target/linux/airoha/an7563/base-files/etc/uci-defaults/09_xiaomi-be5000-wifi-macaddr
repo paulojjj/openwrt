@@ -10,7 +10,8 @@
 [ "$(board_name)" = xiaomi,be5000 ] || exit 0
 [ "$(cat /sys/class/ieee80211/phy0/macaddress 2>/dev/null)" = 00:0c:43:26:60:10 ] || exit 0
 
-[ -s /etc/config/wireless ] || /sbin/wifi config
+# Idempotent: adds only the radios that have no wifi-device section yet.
+/sbin/wifi config
 
 base=$(macaddr_random)
 idx=0

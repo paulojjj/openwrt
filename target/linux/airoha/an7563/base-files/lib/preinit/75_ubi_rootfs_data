@@ -1,17 +1,16 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 # JFFS2 on the SPI-NAND of the Xiaomi BE5000 corrupts pages it programs
-# twice (cleanmarker in OOB, then data), so the overlay lives in the
-# rootfs_data volume of the UBI in the "ubi-data" partition. Attach it
-# (be5000-ubi.sh) and create the volume, with its /dev node, before
-# mount_root looks for it. An initramfs may run on a factory layout: leave
-# the flash alone there.
+# twice (cleanmarker in OOB, then data), so the overlay lives in a UBI
+# volume. Attach an existing "ubi" partition and create
+# the rootfs_data volume, with its /dev node, before mount_root looks
+# for it. An initramfs may run on a factory layout, where formatting
+# would destroy stock data: leave the flash alone there.
 
 . /lib/upgrade/nand.sh
-. /lib/upgrade/be5000-ubi.sh
 
 ubi_rootfs_data() {
-	local ubidev
+	local mtdnum ubidev
 
 	[ "$INITRAMFS" = "1" ] && return 0
 	case "$(board_name)" in
@@ -19,24 +18,27 @@ ubi_rootfs_data() {
 	*) return 0 ;;
 	esac
 
-	ubidev="$(be5000_ubi_attach)"
+	mtdnum="$(find_mtd_index ubi)"
+	[ -n "$mtdnum" ] || return 0
+
+	ubidev="$(nand_find_ubi ubi)"
 	if [ -z "$ubidev" ]; then
-		# mount_root then falls back to the JFFS2 rootfs_data that
-		# mtdsplit leaves behind the squashfs in "firmware"
-		be5000_ubi_log "ERROR: no UBI, the overlay falls back to JFFS2"
-		return 0
+		# A failed attachment does not mean the existing data is disposable.
+		# Formatting is reserved for an explicit sysupgrade operation.
+		ubiattach -m "$mtdnum" >/dev/null || {
+			echo "Cannot attach UBI on mtd$mtdnum; preserving flash." >&2
+			return 1
+		}
+		ubidev="$(nand_find_ubi ubi)"
+		[ -n "$ubidev" ] || return 1
 	fi
 
 	[ -n "$(nand_find_volume "$ubidev" rootfs_data)" ] && return 0
 
-	be5000_ubi_log "creating the rootfs_data volume"
 	echo "- creating rootfs_data UBI volume -"
-	if ! ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null; then
-		be5000_ubi_log "ERROR: ubimkvol failed, the overlay falls back to JFFS2"
-		return 0
-	fi
-	# mount_root opens the volume by its /dev node, which does not exist
-	# yet in preinit: nand_find_volume() creates it.
+	ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null || return 1
+	# The node of the new volume does not exist yet in preinit, and
+	# mount_root opens the volume by it: nand_find_volume() creates it.
 	nand_find_volume "$ubidev" rootfs_data >/dev/null
 }
 

@@ -3,8 +3,6 @@
 PART_NAME=firmware
 REQUIRE_IMAGE_METADATA=1
 
-. /lib/upgrade/be5000-ubi.sh
-
 # Stock-layout BE5000: the image is the whole tclinux_slave slot (FIP + stock
 # style FIT + squashfs + 0xdeadc0de rootfs_data marker, see
 # image/be5000-stock-slot.py). Only that slot is ever written, and only while
@@ -93,41 +91,30 @@ platform_check_image() {
 }
 
 # The FIT stays raw in "firmware" (the bootloader reads it from there),
-# the overlay is the rootfs_data volume of the UBI in "ubi-data". An
-# initramfs has not attached it: be5000_ubi_attach() does that (or formats
-# a partition that is not ours) so that the old overlay is replaced here too.
+# the overlay is the rootfs_data volume in the "ubi" partition.
 xiaomi_be5000_do_upgrade() {
 	local ubidev
 
+	# Old kernels do not expose the new UBI partition. Boot the new
+	# initramfs before migrating; never write an image we cannot provision.
+	[ -n "$(find_mtd_index ubi)" ] || {
+		echo "Boot the new initramfs before migrating to the UBI layout." >&2
+		return 1
+	}
+	# An explicit upgrade may initialize the overlay partition. Normal
+	# preinit only attempts attachment and never formats on an error.
+	ubidev="$(nand_attach_ubi ubi)" || return 1
+	[ -n "$ubidev" ] || return 1
+
 	get_image "$1" | mtd write - "$PART_NAME" || return 1
 
-	ubidev="$(be5000_ubi_attach)"
-	if [ -z "$ubidev" ]; then
-		v "cannot attach the ubi-data partition, the overlay starts empty"
-		return 0
-	fi
-
 	[ -n "$(nand_find_volume "$ubidev" rootfs_data)" ] && \
-		ubirmvol "/dev/$ubidev" -N rootfs_data
+		{ ubirmvol "/dev/$ubidev" -N rootfs_data || return 1; }
 	ubimkvol "/dev/$ubidev" -N rootfs_data -m || return 1
 
 	if [ -n "$UPGRADE_BACKUP" ]; then
-		CI_UBIPART="$BE5000_UBI_PART" nand_restore_config "$UPGRADE_BACKUP"
+		CI_UBIPART=ubi nand_restore_config "$UPGRADE_BACKUP" || return 1
 	fi
-	return 0
-}
-
-# The NPU forwards Wi-Fi traffic by itself until the mt7996 driver stops
-# it, and sysupgrade leaves the driver loaded while it writes the image.
-# The reboot after that hung twice on the device; with the driver unloaded
-# first it has not so far. netifd and hostapd are already gone at this
-# point, so unload the driver directly.
-platform_pre_upgrade() {
-	case "$(board_name)" in
-	xiaomi,be5000)
-		rmmod mt7996e 2>/dev/null
-		;;
-	esac
 	return 0
 }
 
