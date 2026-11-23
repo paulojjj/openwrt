@@ -17,6 +17,7 @@ SECTIONS {
 		*(.text.native_txfree*) *(.text.txfree_walk*) *(.text.tx_pool_publish*)
 		*(.text.pn_service_run*)
 		*(.text.native_up_front*) *(.text.up_front_one*)
+		*(.text.ro_*) *(.text.up_front_*)
 		*(.text.native_rx_security_view*) *(.text.rx_parse_view*)
 		*(.text.pv_get32*) *(.text.pv_byte*) *(.text.pv_word*)
 		*(.text.native_transmit*) *(.text.native_download*)

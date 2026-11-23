@@ -33,7 +33,6 @@
 /* Subframes of an open A-MSDU follow within microseconds. */
 #define RO_BLOCK_TIMEOUT 686000U	/* about 1 ms */
 #define RO_IDLE 68600000U	/* sequence restart after about 100 ms idle */
-#define RO_STATE_SRAM 0x3e901820U
 #define RO_SN_MASK 4095U
 /* DRAM through the cached alias, like the stack: pool entries, then
  * per-session slot lists. Only core 0 reads or writes this area (no DMA, no
@@ -77,13 +76,14 @@ struct ro_state {
 	struct ro_session s[RO_SESSIONS];
 };
 
-_Static_assert(RO_STATE_SRAM >= RX_STATE_SRAM + AN7552_RX_BUFFER_COUNT + 8,
-	       "reorder state follows the receive states");
-_Static_assert(RO_STATE_SRAM + sizeof(struct ro_state) <= 0x3e902800U,
-	       "reorder state fits below the record queue");
-_Static_assert(RO_POOL * 16 + RO_SESSIONS * RO_WINDOW * 2 <=
-		       AN7552_REORDER_SIZE,
-	       "reorder pool fits its reservation");
+/* The state follows the slot lists, through the cached alias too: core 0
+ * touches it for every frame, and an L1 hit costs a few cycles where local
+ * SRAM costs ~14.
+ */
+#define RO_STATE_NPU (RO_SLOT_NPU + RO_SESSIONS * RO_WINDOW * 2)
+_Static_assert(RO_POOL * 16 + RO_SESSIONS * RO_WINDOW * 2 +
+		       sizeof(struct ro_state) <= AN7552_REORDER_SIZE,
+	       "reorder pool and state fit their reservation");
 _Static_assert(RO_POOL < 65535 && RO_WINDOW <= 2048 && !(RO_WINDOW % 32),
 	       "reorder limits");
 
@@ -99,7 +99,7 @@ enum {
 
 static inline struct ro_state *ro(void)
 {
-	return (struct ro_state *)(uintptr_t)RO_STATE_SRAM;
+	return (struct ro_state *)(uintptr_t)RO_STATE_NPU;
 }
 
 static inline uint32_t ro_now(void)
@@ -140,7 +140,7 @@ static inline uint32_t ro_occupied(struct ro_session *s, uint32_t sn)
 	return (s->map[pos / 32] >> (pos % 32)) & 1;
 }
 
-static void ro_reset(void)
+__attribute__((noinline, cold)) static void ro_reset(void)
 {
 	struct ro_state *r = ro();
 
@@ -217,7 +217,7 @@ static int ro_classify(struct pkt_view *view, const struct ro_desc *d,
 /* The replay entry word 1 changes on every key install of the station; it
  * is re-read (uncached DDR) only when the key-change epoch moved.
  */
-static void ro_found(struct ro_session *s, uint32_t key, uint32_t sn,
+static inline void ro_found(struct ro_session *s, uint32_t key, uint32_t sn,
 		     uint32_t now)
 {
 	struct ro_state *r = ro();
@@ -240,17 +240,12 @@ static void ro_found(struct ro_session *s, uint32_t key, uint32_t sn,
 	s->seen = now;
 }
 
-static struct ro_session *ro_session(uint32_t key, uint32_t sn)
+__attribute__((noinline, cold)) static struct ro_session *
+ro_session_find(uint32_t key, uint32_t sn, uint32_t now)
 {
 	struct ro_state *r = ro();
 	struct ro_session *s, *victim = 0;
-	uint32_t now = ro_now();
 
-	s = &r->s[r->last];
-	if (s->in_use && s->key == key) {
-		ro_found(s, key, sn, now);
-		return s;
-	}
 	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
 		s = &r->s[i];
 		if (s->in_use && s->key == key) {
@@ -285,8 +280,21 @@ static struct ro_session *ro_session(uint32_t key, uint32_t sn)
 	return victim;
 }
 
+static inline struct ro_session *ro_session(uint32_t key, uint32_t sn)
+{
+	struct ro_state *r = ro();
+	struct ro_session *s = &r->s[r->last];
+	uint32_t now = ro_now();
+
+	if (s->in_use && s->key == key) {
+		ro_found(s, key, sn, now);
+		return s;
+	}
+	return ro_session_find(key, sn, now);
+}
+
 /* Pass on everything held before end, skipping gaps. */
-static void ro_flush(struct ro_session *s, uint32_t end)
+__attribute__((noinline, cold)) static void ro_flush(struct ro_session *s, uint32_t end)
 {
 	s->flush_end = end & RO_SN_MASK;
 	s->flushing = 1;
@@ -325,13 +333,10 @@ static void ro_unblock(struct ro_session *s)
 /* The timeouts are 1 ms and more: scan at most every ~100 us. */
 #define RO_TICK 68600U
 
-static void ro_tick(void)
+__attribute__((noinline, cold)) static void ro_tick_scan(uint32_t now)
 {
 	struct ro_state *r = ro();
-	uint32_t now = ro_now();
 
-	if (now - r->tick_at < RO_TICK)
-		return;
 	r->tick_at = now;
 
 	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
@@ -350,6 +355,14 @@ static void ro_tick(void)
 	}
 }
 
+static inline void ro_tick(void)
+{
+	uint32_t now = ro_now();
+
+	if (now - ro()->tick_at >= RO_TICK)
+		ro_tick_scan(now);
+}
+
 /* Next held descriptor that may go on now, if any. */
 /* a is before b in the 12-bit sequence space (within half of it). */
 static inline int ro_before(uint32_t a, uint32_t b)
@@ -359,13 +372,12 @@ static inline int ro_before(uint32_t a, uint32_t b)
 	return d && d < 2048;
 }
 
-static int ro_release(struct ro_desc *out)
+/* Rare: only when some session has frames to pass on. */
+__attribute__((noinline, cold)) static int ro_release_slow(struct ro_desc *out)
 {
 	struct ro_state *r = ro();
 	uint32_t still = 0;
 
-	if (!r->any_ready)
-		return 0;
 	for (uint32_t i = 0; i < RO_SESSIONS; i++) {
 		struct ro_session *s = &r->s[i];
 
@@ -427,6 +439,11 @@ static int ro_release(struct ro_desc *out)
 	}
 	r->any_ready = still;
 	return 0;
+}
+
+static inline int ro_release(struct ro_desc *out)
+{
+	return ro()->any_ready ? ro_release_slow(out) : 0;
 }
 
 #define RO_EMIT 0
