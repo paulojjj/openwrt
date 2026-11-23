@@ -52,6 +52,18 @@ endef
 $(eval $(call KernelPackage,nf-conncount))
 
 
+# be5000-25.12: compatibility with the 25.12 package set, where kmod-nf-ipt
+# depends on kmod-iptables (ip_tables/x_tables). Here those modules are in
+# kmod-nf-ipt itself, as in main, so this package is empty.
+define KernelPackage/iptables
+  SUBMENU:=$(NF_MENU)
+  TITLE:=Iptables legacy core (compatibility, empty)
+  HIDDEN:=1
+endef
+
+$(eval $(call KernelPackage,iptables))
+
+
 define KernelPackage/nf-ipt
   SUBMENU:=$(NF_MENU)
   TITLE:=Iptables core
@@ -61,6 +73,7 @@ define KernelPackage/nf-ipt
 	CONFIG_NETFILTER_XTABLES_LEGACY=y
   FILES:=$(foreach mod,$(NF_IPT-m),$(LINUX_DIR)/net/$(mod).ko)
   AUTOLOAD:=$(call AutoProbe,$(notdir $(NF_IPT-m)))
+  DEPENDS:=+kmod-iptables
 endef
 
 $(eval $(call KernelPackage,nf-ipt))
@@ -74,7 +87,7 @@ define KernelPackage/nf-ipt6
 	CONFIG_IP6_NF_IPTABLES_LEGACY
   FILES:=$(foreach mod,$(NF_IPT6-m),$(LINUX_DIR)/net/$(mod).ko)
   AUTOLOAD:=$(call AutoProbe,$(notdir $(NF_IPT6-m)))
-  DEPENDS:=+kmod-nf-ipt +kmod-nf-log
+  DEPENDS:=+kmod-nf-ipt +kmod-nf-log6
 endef
 
 $(eval $(call KernelPackage,nf-ipt6))
@@ -162,6 +175,18 @@ define KernelPackage/nf-log
 endef
 
 $(eval $(call KernelPackage,nf-log))
+
+
+# be5000-25.12: compatibility for the 25.12 package set (kmod-nf-ipt6 and
+# kmod-nft-core depend on it). Since 5.13 IPv6 logging lives in
+# nf_log_syslog (kmod-nf-log), so this package is empty.
+define KernelPackage/nf-log6
+  SUBMENU:=$(NF_MENU)
+  TITLE:=Netfilter IPV6 Logging (compatibility, empty)
+  DEPENDS:=@IPV6 +kmod-nf-log
+endef
+
+$(eval $(call KernelPackage,nf-log6))
 
 
 define KernelPackage/nf-nat
@@ -1293,7 +1318,7 @@ $(eval $(call KernelPackage,ipt-rpfilter))
 define KernelPackage/nft-core
   SUBMENU:=$(NF_MENU)
   TITLE:=Netfilter nf_tables support
-  DEPENDS:=+kmod-nfnetlink +kmod-nf-reject +IPV6:kmod-nf-reject6 +kmod-nf-nat +kmod-nf-log
+  DEPENDS:=+kmod-nfnetlink +kmod-nf-reject +IPV6:kmod-nf-reject6 +kmod-nf-nat +kmod-nf-log +IPV6:kmod-nf-log6
   FILES:=$(foreach mod,$(NFT_CORE-m),$(LINUX_DIR)/net/$(mod).ko)
   AUTOLOAD:=$(call AutoProbe,$(notdir $(NFT_CORE-m)))
   KCONFIG:= \
