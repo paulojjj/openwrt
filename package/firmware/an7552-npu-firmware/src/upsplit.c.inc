@@ -361,6 +361,7 @@ __attribute__((unused, noinline)) static void native_up_front(struct up_front *f
 	b.epoch = s[US_EPOCH];
 	b.secure = 0;
 	b.done = 0;
+	ro()->epoch = b.epoch;
 	ro_tick();
 	/* Held frames take no record: bound the descriptors per call too. */
 	for (uint32_t n = 0, guard = 0; n < room && guard < 4 * UP_FRONT_BUDGET;

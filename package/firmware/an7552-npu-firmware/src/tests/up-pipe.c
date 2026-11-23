@@ -115,7 +115,7 @@ static const struct {
 } regions[] = {
 	{ AN7552_NPU_BASE, 4096 },
 	{ 0x3e900000, 0x3000 },		/* local SRAM: PPE cache, records */
-	{ AN7552_REORDER_NPU, AN7552_REORDER_SIZE },
+	{ AN7552_REORDER_HOST, AN7552_REORDER_SIZE },
 	{ 0x44110000, 0xa0000 },
 	{ 0x441b0000, 0x30000 },
 	{ 0x442a0000, 0x10000 },
