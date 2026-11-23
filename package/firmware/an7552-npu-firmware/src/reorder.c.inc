@@ -351,6 +351,14 @@ static void ro_tick(void)
 }
 
 /* Next held descriptor that may go on now, if any. */
+/* a is before b in the 12-bit sequence space (within half of it). */
+static inline int ro_before(uint32_t a, uint32_t b)
+{
+	uint32_t d = (b - a) & RO_SN_MASK;
+
+	return d && d < 2048;
+}
+
 static int ro_release(struct ro_desc *out)
 {
 	struct ro_state *r = ro();
@@ -399,7 +407,11 @@ static int ro_release(struct ro_desc *out)
 				}
 				return 1;
 			}
-			if (s->flushing && s->head != s->flush_end) {
+			/* Skip gaps only while the head is still before the flush
+			 * end: the contiguous run after it may already have moved
+			 * the head past it, and the head never moves back.
+			 */
+			if (s->flushing && ro_before(s->head, s->flush_end)) {
 				if (!s->held)
 					s->head = s->flush_end;
 				else
