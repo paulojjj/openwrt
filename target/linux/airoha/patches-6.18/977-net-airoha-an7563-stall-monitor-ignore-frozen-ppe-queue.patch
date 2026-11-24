@@ -1,0 +1,47 @@
+From: Paulo <paulojjj@gmail.com>
+Subject: [PATCH] net: airoha: AN7563 stall monitor: never reset on a frozen PPE queue
+
+The RX liveness check (972) keeps a frozen PPE1 output queue from resetting
+a working datapath while the CPU forwards. With the flows offloaded to the
+PPE the CPU receives next to nothing, and the queue still reads like that:
+
+Xiaomi BE5000, 3 wired ports and 2 Wi-Fi clients downloading from a 2.5G WAN
+with hardware NAT, PSE sampled at ~70 Hz:
+- the PPE1 output queue read 53 pages for 3 s while the WAN carried
+  2.4 Gbit/s -> recovery;
+- 3 s after the traffic stopped it froze at 22 pages -> recovery;
+- the same register on a build without the monitor freezes at 108 or 223
+  pages for good after a download, with no harm;
+- 8 recoveries in 12 minutes, one of them with the RX DMA busy, which
+  ends in "QDMA RX DMA is wedged, no recovery possible: rebooting".
+The input queues stayed at 29 pages throughout.
+
+Count a frozen queue in oq_stuck_ignored and recover only on full input
+queues with a busy, silent RX DMA, as the vendor monitor does.
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -2659,7 +2659,6 @@
+ 	u32 irq_events = READ_ONCE(eth->irq_events);
+ 	bool idle = irq_events == eth->irq_events_seen;
+ 	u32 rx_frames = READ_ONCE(eth->rx_frames);
+-	u32 rx_delta = rx_frames - eth->rx_frames_seen;
+ 	u32 pages, busy, ppe_oq;
+ 	bool iq_full, oq_stuck;
+ 
+@@ -2677,7 +2676,14 @@
+ 	oq_stuck = ppe_oq > AIROHA_AN7563_PSE_OQ_STUCK_PAGES &&
+ 		   ppe_oq == eth->ppe_oq_pages_seen;
+ 	eth->ppe_oq_pages_seen = ppe_oq;
+-	if (oq_stuck && rx_delta > AIROHA_AN7563_PSE_OQ_RX_ALIVE) {
++	/* A frozen PPE1 output queue is no evidence of a stall: with the flows
++	 * offloaded to the PPE the count stays put while the link carries
++	 * 2.4 Gbit/s, and it keeps a residue for good once the traffic stops,
++	 * with the CPU receiving nothing in both cases. Count it in debugfs
++	 * only and leave the recovery to the input queue check, the one the
++	 * vendor monitor uses.
++	 */
++	if (oq_stuck) {
+ 		eth->oq_stuck_ignored++;
+ 		oq_stuck = false;
+ 	}
