@@ -1,0 +1,78 @@
+From: Paulo <paulojjj@gmail.com>
+Subject: [PATCH] wifi: mt76: mt7996: arm the NPU replay counters after a PTK replace
+
+With the AN7552 NPU a PTK replaced in place (client without Extended Key
+ID, wpa_ptk_rekey or a client-initiated rekey) under load left the client
+mute until the next rekey: Xiaomi BE5000, AX210 uploading UDP, PTK rekey
+-> 118 s with no traffic, ~41 000 frames dropped with the RRO "old" mark
+and a rejected replay check; the rekey before it, with no traffic, was fine.
+
+set_hw_key armed the fresh replay counters before the MCU command that
+switches the radio to the new key. Frames still decrypted with the old key
+(high PN) went through the NPU check after the reset and raised the
+counters to the old key's PN, so every frame of the new key, starting from
+PN 1, was a replay.
+
+On a replace, revoke the NPU entry first (the host path then leaves the
+check to mac80211, which still uses the old key), switch the radio, wait
+for the frames decrypted with the old key to drain (the NPU reorder holds
+one for at most ~20 ms) and arm the counters only then. The first install
+of a key and the restore of the same key are unchanged.
+---
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2022 MediaTek Inc.
+  */
+ 
++#include <linux/delay.h>
+ #include "mt7996.h"
+ #include "mcu.h"
+ #include "mac.h"
+@@ -232,6 +233,7 @@
+ 	struct mt7996_sta_link *msta_link;
+ 	struct mt7996_vif_link *link;
+ 	struct mt7996_npu_key *npu_key = NULL;
++	bool npu_replace = false;
+ 	int idx = key->keyidx;
+ 	u8 *wcid_keyidx;
+ 	bool is_bigtk;
+@@ -304,6 +306,7 @@
+ 			} else {
+ 				npu_key->saved = false;
+ 				npu_key->error = 0;
++				npu_replace = true;
+ 			}
+ 			memcpy(npu_key->key, key->key, key->keylen);
+ 			npu_key->keylen = key->keylen;
+@@ -359,7 +362,17 @@
+ 	if (cmd != SET_KEY && !is_bigtk)
+ 		return 0;
+ 
+-	err = mt76_wcid_key_setup_pn(&dev->mt76, &msta_link->wcid, key,
++	/* A PTK replaced under traffic (no Extended Key ID, same key index):
++	 * the radio keeps decrypting with the old key until the MCU command
++	 * below, and those frames, with the old key's high PN, are checked
++	 * after it on the way through the NPU (the reorder holds a frame up
++	 * to ~20 ms). Armed now, the fresh replay counters would take that
++	 * PN and drop every frame of the new key as a replay until the next
++	 * rekey. Revoke the NPU entry (mac80211 checks with the old key
++	 * meanwhile), switch the radio, let the old frames drain, then arm.
++	 */
++	err = mt76_wcid_key_setup_pn(&dev->mt76, &msta_link->wcid,
++				    npu_replace ? NULL : key,
+ 				    npu_key && npu_key->saved ?
+ 				    &npu_key->pn[0][0] : NULL);
+ 	if (err)
+@@ -373,6 +386,11 @@
+ 	err = mt7996_mcu_add_key(&dev->mt76, link, key,
+ 				 MCU_WMWA_UNI_CMD(STA_REC_UPDATE),
+ 				 &msta_link->wcid, cmd);
++	if (!err && npu_replace) {
++		msleep(50);
++		err = mt76_wcid_key_setup_pn(&dev->mt76, &msta_link->wcid,
++					    key, NULL);
++	}
+ 	if (!err && cmd == SET_KEY && key->keyidx < 4 &&
+ 	    is_mt7992(&dev->mt76))
+ 		msta_link->data_key = key;
