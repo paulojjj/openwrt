@@ -1,0 +1,36 @@
+From: Pavel Bragin <pabragin@yandex.ru>
+Subject: [PATCH] net: phy: air_en8811h: firmware size check and clk_init_data init
+
+Two small fixes from Linux v7.4, folded for this tree:
+
+- daf0972d38e9 ("net: phy: air_en8811h: refuse a firmware blob that is
+  not a multiple of 4"): air_write_buf() reads 4 bytes per step and ran
+  past the end of a truncated blob.
+- 64adb67e4568 ("net: phy: air_en8811h: Make sure clk_init_data is fully
+  initialized"): the parent members of clk_init_data were left as stack
+  garbage.
+---
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -431,6 +431,12 @@
+ {
+ 	int saved_page;
+ 	int ret = 0;
++
++	if (fw->size % 4) {
++		phydev_err(phydev, "firmware size %zu is not a multiple of 4\n",
++			   fw->size);
++		return -EINVAL;
++	}
+ 
+ 	saved_page = phy_select_page(phydev, AIR_PHY_PAGE_EXTENDED_4);
+ 
+@@ -896,7 +902,7 @@
+ 
+ static int en8811h_clk_provider_setup(struct device *dev, struct clk_hw *hw)
+ {
+-	struct clk_init_data init;
++	struct clk_init_data init = {};
+ 	int ret;
+ 
+ 	if (!IS_ENABLED(CONFIG_COMMON_CLK))
