@@ -334,6 +334,8 @@
 			compatible = "airoha,an7563-scu",
 				     "airoha,en7581-scu", "syscon";
 			reg = <0x1fb00000 0x970>;
+			/* PBUS access timeout ("ScuPbusTout" on the stock firmware) */
+			interrupts = <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>;
 
 			#clock-cells = <1>;
 			#reset-cells = <1>;
