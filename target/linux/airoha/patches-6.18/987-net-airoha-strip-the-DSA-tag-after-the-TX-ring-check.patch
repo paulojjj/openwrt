@@ -1,0 +1,68 @@
+From: Pavel Bragin <pabragin@yandex.ru>
+Subject: [PATCH] net: airoha: strip the DSA tag after the TX ring check
+
+airoha_dev_xmit() and the AN7563 TX path moved the MTK DSA tag into the
+descriptor (a memmove plus __skb_pull, or a rewrite of the TPID) before
+they checked the TX ring for room. When the ring was full they returned
+NETDEV_TX_BUSY with the skb already changed: the stack sends the same
+skb again and the second pass takes the real EtherType for a tag, cuts
+four more bytes and puts garbage into SP_TAG. Several netdev queues
+share one hardware ring, so another queue can hit a full ring while its
+own txq still runs.
+
+Take the tag once the frame is sure to be queued, under the ring lock.
+The same fix is in the X-WRT driver and in the AN7563 series of
+lukasz1992 (openwrt/openwrt#26409).
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -3555,9 +3555,6 @@
+ 				FIELD_PREP(QDMA_ETH_TXMSG_ICO_MASK, 1);
+ 		}
+ 	}
+-	tag = airoha_get_dsa_tag(skb, dev);
+-	msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
+-
+ 	msg1 = FIELD_PREP(QDMA_ETH_TXMSG_FPORT_MASK,
+ 			  ((struct airoha_gdm_dev *)netdev_priv(dev))->port->id) |
+ 	       FIELD_PREP(QDMA_ETH_TXMSG_METER_MASK, 0x7f);
+@@ -3576,6 +3573,13 @@
+ 
+ 		return NETDEV_TX_BUSY;
+ 	}
++
++	/* Move the MTK tag into the descriptor only once the frame is sure
++	 * to be queued: on NETDEV_TX_BUSY the stack sends the same skb again
++	 * and a second pass would take the real EtherType for a tag.
++	 */
++	tag = airoha_get_dsa_tag(skb, dev);
++	msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
+ 
+ 	len = skb_headlen(skb);
+ 	dma_addr = dma_map_single(dev->dev.parent, skb->data, len,
+@@ -3709,13 +3713,11 @@
+ 		return ret;
+ 	}
+ 	qid = airoha_qdma_get_txq(qdma, skb_get_queue_mapping(skb));
+-	tag = airoha_get_dsa_tag(skb, netdev);
+ 
+ 	msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK,
+ 			  qid / AIROHA_NUM_QOS_QUEUES) |
+ 	       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
+-			  qid % AIROHA_NUM_QOS_QUEUES) |
+-	       FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
++			  qid % AIROHA_NUM_QOS_QUEUES);
+ 	if (skb->ip_summed == CHECKSUM_PARTIAL)
+ 		msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_TCO_MASK, 1) |
+ 			FIELD_PREP(QDMA_ETH_TXMSG_UCO_MASK, 1) |
+@@ -3761,6 +3763,10 @@
+ 
+ 		return NETDEV_TX_BUSY;
+ 	}
++
++	/* Strip the MTK tag only once the frame is sure to be queued */
++	tag = airoha_get_dsa_tag(skb, netdev);
++	msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
+ 
+ 	e = list_first_entry(&q->tx_list, struct airoha_queue_entry,
+ 			     list);
