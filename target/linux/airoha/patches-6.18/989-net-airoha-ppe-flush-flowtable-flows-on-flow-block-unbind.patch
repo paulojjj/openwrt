@@ -1,0 +1,109 @@
+From: Pavel Bragin <pabragin@yandex.ru>
+Subject: [PATCH] net: airoha: ppe: flush the flowtable flows when the flow block unbinds
+
+After a firewall reload (fw4 reload, a flowtable deleted or rebuilt with
+other flags or devices) the bound PPE entries of the old flowtable stay
+in the FOE table and keep forwarding in hardware with the NAT and the
+forward path of the old rules, and their airoha_flow_table_entry stays
+allocated. nf_tables unregisters the flowtable hooks, and with them the
+block callbacks (FLOW_BLOCK_UNBIND), in the commit phase and frees the
+flowtable later, so the FLOW_CLS_DESTROY of its flows never reaches the
+driver.
+
+When a net_device drops its last block callback, unbind and free the L3
+flows of the PPE. A flowtable that stays binds the flows that still have
+traffic again; a late DESTROY or STATS for a flushed cookie gets
+-ENOENT, which the flowtable ignores. L2 entries (tc flower users such
+as bridger) are kept, as nothing would add them again.
+
+Idea from the AN7563 series of lukasz1992 (openwrt/openwrt#26409,
+929-11); complements "replace a stale flow entry on cookie reuse".
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -4570,8 +4570,11 @@
+ 			return -ENOENT;
+ 
+ 		if (!flow_block_cb_decref(block_cb)) {
++			struct airoha_gdm_dev *gdm = netdev_priv(dev);
++
+ 			flow_block_cb_remove(block_cb, f);
+ 			list_del(&block_cb->driver_list);
++			airoha_ppe_flow_flush(gdm->eth);
+ 		}
+ 		return 0;
+ 	default:
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -825,6 +825,7 @@
+ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
+ int airoha_ppe_init(struct airoha_eth *eth);
+ void airoha_ppe_deinit(struct airoha_eth *eth);
++void airoha_ppe_flow_flush(struct airoha_eth *eth);
+ void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr);
+ u32 airoha_ppe_get_total_num_entries(struct airoha_ppe *ppe);
+ struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1432,6 +1432,61 @@
+ 	return err;
+ }
+ 
++/* A net_device dropped its last flow block callback (FLOW_BLOCK_UNBIND):
++ * the flowtable was deleted, e.g. rebuilt by a firewall reload. nf_tables
++ * unregisters the flowtable hooks, and with them the block callbacks, in
++ * the commit phase and frees the flowtable only later, so the
++ * FLOW_CLS_DESTROY of its flows finds an empty callback list and never
++ * gets here: their bound FOE entries would keep forwarding with the old
++ * NAT and forward path until they age out. Unbind them now. A flowtable
++ * that stays offers the flows that still have traffic again; a late
++ * DESTROY or STATS for a flushed cookie gets -ENOENT, which the flowtable
++ * ignores. L2 entries belong to tc flower users (bridger), which do not
++ * add them again: keep them.
++ */
++void airoha_ppe_flow_flush(struct airoha_eth *eth)
++{
++	struct airoha_flow_table_entry *e;
++	struct rhashtable_iter iter;
++	struct hlist_node *n;
++	HLIST_HEAD(flushed);
++	int count = 0;
++
++	mutex_lock(&flow_offload_mutex);
++	rhashtable_walk_enter(&eth->flow_table, &iter);
++	rhashtable_walk_start(&iter);
++	while ((e = rhashtable_walk_next(&iter))) {
++		if (IS_ERR(e))
++			continue;
++
++		if (e->type == FLOW_TYPE_L2)
++			continue;
++
++		/* the walk may return an entry twice across a resize */
++		if (rhashtable_remove_fast(&eth->flow_table, &e->node,
++					   airoha_flow_table_params))
++			continue;
++
++		airoha_ppe_foe_flow_remove_entry(eth->ppe, e);
++		/* l2_subflow_node is used only by L2 subflows, which are
++		 * not in the flow table
++		 */
++		hlist_add_head(&e->l2_subflow_node, &flushed);
++	}
++	rhashtable_walk_stop(&iter);
++	rhashtable_walk_exit(&iter);
++
++	hlist_for_each_entry_safe(e, n, &flushed, l2_subflow_node) {
++		kfree(e);
++		count++;
++	}
++	mutex_unlock(&flow_offload_mutex);
++
++	if (count)
++		dev_info(eth->dev, "flow block unbound: flushed %d PPE flows\n",
++			 count);
++}
++
+ static int airoha_ppe_flow_offload_destroy(struct airoha_eth *eth,
+ 					   struct flow_cls_offload *f)
+ {
