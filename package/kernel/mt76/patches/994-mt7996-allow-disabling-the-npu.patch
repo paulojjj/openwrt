@@ -9,7 +9,7 @@ npu_enable (default on) so that such setups can skip the NPU.
 Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
 ---
 diff --git a/mt7996/pci.c b/mt7996/pci.c
-index 3d0a0e2..f647f8e 100644
+index 3d0a0e24..f647f8ef 100644
 --- a/mt7996/pci.c
 +++ b/mt7996/pci.c
 @@ -11,6 +11,10 @@

@@ -6,9 +6,11 @@ state under RCU before sending MCU commands, which may sleep.
 
 Signed-off-by: Iscle <albertiscle9@gmail.com>
 ---
+diff --git a/mt7996/mac.c b/mt7996/mac.c
+index 6aa07671..e0b0907b 100644
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -912,6 +912,7 @@
+@@ -936,6 +936,7 @@ void mt7996_mac_write_txwi(struct mt7996_dev *dev, __le32 *txwi,
  	bool beacon = !!(changed & (BSS_CHANGED_BEACON |
  				    BSS_CHANGED_BEACON_ENABLED)) && (!inband_disc);
  
@@ -16,7 +18,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
  	mvif = vif ? (struct mt7996_vif *)vif->drv_priv : NULL;
  	if (mvif) {
  		if (wcid->offchannel)
-@@ -1008,6 +1009,7 @@
+@@ -1032,6 +1033,7 @@ void mt7996_mac_write_txwi(struct mt7996_dev *dev, __le32 *txwi,
  		txwi[6] |= cpu_to_le32(val);
  		txwi[3] |= cpu_to_le32(MT_TXD3_BA_DISABLE);
  	}
@@ -24,7 +26,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
  }
  
  static bool
-@@ -2213,6 +2215,7 @@
+@@ -2251,6 +2253,7 @@ static void
  mt7996_update_vif_beacon(void *priv, u8 *mac, struct ieee80211_vif *vif)
  {
  	struct ieee80211_bss_conf *link_conf;
@@ -32,7 +34,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
  	struct mt7996_phy *phy = priv;
  	struct mt7996_dev *dev = phy->dev;
  	unsigned int link_id;
-@@ -2227,9 +2230,27 @@
+@@ -2265,10 +2268,28 @@ mt7996_update_vif_beacon(void *priv, u8 *mac, struct ieee80211_vif *vif)
  		return;
  	}
  
@@ -40,7 +42,7 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
 +	for (link_id = 0; link_id < ARRAY_SIZE(vif->link_conf); link_id++) {
  		struct mt7996_vif_link *link;
  		struct mt7996_phy *link_phy;
-+
+ 
 +		/* Scan work holds the driver mutex, not the wiphy mutex.
 +		 * Snapshot the beacon fields under RCU; the MCU command sleeps.
 +		 */
@@ -58,10 +60,11 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
 +		conf.csa_active = link_conf->csa_active;
 +		conf.color_change_active = link_conf->color_change_active;
 +		rcu_read_unlock();
- 
++
  		link = mt7996_vif_link(dev, vif, link_id);
  		if (!link)
-@@ -2239,8 +2260,8 @@
+ 			continue;
+@@ -2277,8 +2298,8 @@ mt7996_update_vif_beacon(void *priv, u8 *mac, struct ieee80211_vif *vif)
  		if (link_phy != phy)
  			continue;
  
@@ -72,9 +75,60 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
  	}
  }
  
+diff --git a/mt7996/mcu.c b/mt7996/mcu.c
+index bcb4a895..a534d651 100644
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -3706,7 +3706,7 @@ mt7996_mcu_beacon_mbss(struct sk_buff *rskb, struct sk_buff *skb,
+ 
+ static void
+ mt7996_mcu_beacon_cont(struct mt7996_dev *dev,
+-		       struct ieee80211_bss_conf *link_conf,
++		       const struct mt7996_beacon_conf *link_conf,
+ 		       struct mt7996_vif_link *link,
+ 		       struct sk_buff *rskb, struct sk_buff *skb,
+ 		       struct bss_bcn_content_tlv *bcn,
+@@ -3739,11 +3739,11 @@ mt7996_mcu_beacon_cont(struct mt7996_dev *dev,
+ 	memcpy(buf + MT_TXD_SIZE, skb->data, skb->len);
+ }
+ 
+-int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+-			  struct ieee80211_bss_conf *link_conf, bool enabled)
++int mt7996_mcu_set_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			  const struct mt7996_beacon_conf *link_conf, bool enabled)
+ {
+ 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
+-	struct mt7996_vif_link *link = mt7996_vif_conf_link(dev, vif, link_conf);
++	struct mt7996_vif_link *link = mt7996_vif_link(dev, vif, link_conf->link_id);
+ 	struct mt76_phy *mphy = link ? mt76_vif_link_phy(&link->mt76) : NULL;
+ 	struct mt76_vif_link *mlink = link ? &link->mt76 : NULL;
+ 	struct ieee80211_mutable_offsets offs;
+@@ -3899,6 +3899,20 @@ int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
+ 				     MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE), true);
+ }
+ 
++int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
++			  struct ieee80211_bss_conf *link_conf, bool enabled)
++{
++	const struct mt7996_beacon_conf conf = {
++		.link_id = link_conf->link_id,
++		.bssid_indicator = link_conf->bssid_indicator,
++		.nontransmitted = link_conf->nontransmitted,
++		.csa_active = link_conf->csa_active,
++		.color_change_active = link_conf->color_change_active,
++	};
++
++	return mt7996_mcu_set_beacon(hw, vif, &conf, enabled);
++}
++
+ static int mt7996_driver_own(struct mt7996_dev *dev, u8 band)
+ {
+ 	mt76_wr(dev, MT_TOP_LPCR_HOST_BAND(band), MT_TOP_LPCR_HOST_DRV_OWN);
+diff --git a/mt7996/mt7996.h b/mt7996/mt7996.h
+index 94555a61..90a7076b 100644
 --- a/mt7996/mt7996.h
 +++ b/mt7996/mt7996.h
-@@ -784,6 +784,18 @@
+@@ -843,6 +843,18 @@ int mt7996_mcu_add_rx_ba(struct mt7996_dev *dev,
  int mt7996_mcu_update_bss_color(struct mt7996_dev *dev,
  				struct mt76_vif_link *mlink,
  				struct cfg80211_he_bss_color *he_bss_color);
@@ -92,51 +146,4 @@ Signed-off-by: Iscle <albertiscle9@gmail.com>
 +			  const struct mt7996_beacon_conf *link_conf, bool enabled);
  int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
  			  struct ieee80211_bss_conf *link_conf, bool enabled);
- int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,
---- a/mt7996/mcu.c
-+++ b/mt7996/mcu.c
-@@ -3332,7 +3332,7 @@
- 
- static void
- mt7996_mcu_beacon_cont(struct mt7996_dev *dev,
--		       struct ieee80211_bss_conf *link_conf,
-+		       const struct mt7996_beacon_conf *link_conf,
- 		       struct mt7996_vif_link *link,
- 		       struct sk_buff *rskb, struct sk_buff *skb,
- 		       struct bss_bcn_content_tlv *bcn,
-@@ -3365,11 +3365,11 @@
- 	memcpy(buf + MT_TXD_SIZE, skb->data, skb->len);
- }
- 
--int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
--			  struct ieee80211_bss_conf *link_conf, bool enabled)
-+int mt7996_mcu_set_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
-+			  const struct mt7996_beacon_conf *link_conf, bool enabled)
- {
- 	struct mt7996_dev *dev = mt7996_hw_dev(hw);
--	struct mt7996_vif_link *link = mt7996_vif_conf_link(dev, vif, link_conf);
-+	struct mt7996_vif_link *link = mt7996_vif_link(dev, vif, link_conf->link_id);
- 	struct mt76_phy *mphy = link ? mt76_vif_link_phy(&link->mt76) : NULL;
- 	struct mt76_vif_link *mlink = link ? &link->mt76 : NULL;
- 	struct ieee80211_mutable_offsets offs;
-@@ -3428,6 +3428,20 @@
- 	dev_kfree_skb(skb);
- 	return mt76_mcu_skb_send_msg(&dev->mt76, rskb,
- 				     MCU_WMWA_UNI_CMD(BSS_INFO_UPDATE), true);
-+}
-+
-+int mt7996_mcu_add_beacon(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
-+			  struct ieee80211_bss_conf *link_conf, bool enabled)
-+{
-+	const struct mt7996_beacon_conf conf = {
-+		.link_id = link_conf->link_id,
-+		.bssid_indicator = link_conf->bssid_indicator,
-+		.nontransmitted = link_conf->nontransmitted,
-+		.csa_active = link_conf->csa_active,
-+		.color_change_active = link_conf->color_change_active,
-+	};
-+
-+	return mt7996_mcu_set_beacon(hw, vif, &conf, enabled);
- }
- 
  int mt7996_mcu_beacon_inband_discov(struct mt7996_dev *dev,

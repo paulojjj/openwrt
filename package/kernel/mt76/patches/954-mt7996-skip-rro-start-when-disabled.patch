@@ -15,9 +15,11 @@ On an MT7992 with RRO disabled, this prevents four NAPI deletion warnings
 and leaves no registered receive NAPI instances after DMA cleanup.
 
 ---
+diff --git a/mt7996/dma.c b/mt7996/dma.c
+index 4450d35e..85ac1bed 100644
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
-@@ -624,6 +624,9 @@ void mt7996_dma_rro_start(struct mt7996_de
+@@ -624,6 +624,9 @@ void mt7996_dma_rro_start(struct mt7996_dev *dev)
  {
  	u32 irq_mask;
  

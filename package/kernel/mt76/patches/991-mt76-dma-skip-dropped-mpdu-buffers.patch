@@ -14,10 +14,10 @@ Skip buffers until the last one of the MPDU and free a partial rx_head.
 Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
 ---
 diff --git a/dma.c b/dma.c
-index af7eb2c9..9dd40e5f 100644
+index e09ac7f8..2c6c6d80 100644
 --- a/dma.c
 +++ b/dma.c
-@@ -1001,6 +1001,7 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
+@@ -1003,6 +1003,7 @@ mt76_dma_rx_cleanup(struct mt76_dev *dev, struct mt76_queue *q)
  		dev_kfree_skb(q->rx_head);
  		q->rx_head = NULL;
  	}
@@ -25,7 +25,7 @@ index af7eb2c9..9dd40e5f 100644
  
  	spin_unlock_bh(&q->lock);
  }
-@@ -1116,6 +1117,14 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
+@@ -1118,6 +1119,14 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
  			break;
  
  		if (PTR_ERR(data) == -EAGAIN) {
@@ -40,7 +40,7 @@ index af7eb2c9..9dd40e5f 100644
  			done++;
  			continue;
  		}
-@@ -1129,8 +1138,20 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
+@@ -1131,8 +1140,20 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
  			continue;
  		}
  
@@ -62,7 +62,7 @@ index af7eb2c9..9dd40e5f 100644
  
  		if (q->rx_head)
  			data_len = q->buf_size;
-@@ -1140,6 +1161,7 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
+@@ -1142,6 +1163,7 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
  		if (data_len < len + q->buf_offset) {
  			dev_kfree_skb(q->rx_head);
  			q->rx_head = NULL;
@@ -70,7 +70,7 @@ index af7eb2c9..9dd40e5f 100644
  			goto free_frag;
  		}
  
-@@ -1154,8 +1176,10 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
+@@ -1156,8 +1178,10 @@ mt76_dma_rx_process(struct mt76_dev *dev, struct mt76_queue *q, int budget)
  			goto free_frag;
  
  		skb = napi_build_skb(data, q->buf_size);
@@ -82,9 +82,8 @@ index af7eb2c9..9dd40e5f 100644
  
  		skb_reserve(skb, q->buf_offset);
  		skb_mark_for_recycle(skb);
-
 diff --git a/mt76.h b/mt76.h
-index 6d286fe5..aafca271 100644
+index 5db25bcc..482a380e 100644
 --- a/mt76.h
 +++ b/mt76.h
 @@ -253,6 +253,7 @@ struct mt76_queue {
@@ -95,4 +94,3 @@ index 6d286fe5..aafca271 100644
  	u8 hw_idx;
  	u8 ep;
  	int ndesc;
-
