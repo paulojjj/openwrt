@@ -16,9 +16,9 @@ Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
 ---
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2817,6 +2817,21 @@
- 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
+@@ -2935,6 +2935,21 @@ void mt7996_mac_reset_work(struct work_s
  	mt7996_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
+ 	mt7996_mac_reset_sta_ps(dev);
  
 +	/* The AN7552 NPU replaces the RRO, TXFREE and data TX rings that the
 +	 * queue reset has just pointed at host memory. Install its rings
@@ -38,7 +38,7 @@ Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
  	/* enable DMA Rx/Tx and interrupt */
  	mt7996_dma_start(dev, false, false);
  
-@@ -2841,14 +2856,6 @@
+@@ -2959,14 +2974,6 @@ void mt7996_mac_reset_work(struct work_s
  	}
  
  	__mt7996_npu_hw_init(dev);
