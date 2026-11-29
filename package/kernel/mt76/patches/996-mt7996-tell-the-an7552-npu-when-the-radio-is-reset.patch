@@ -12,7 +12,7 @@ Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
 ---
 --- a/mt7996/dma.c
 +++ b/mt7996/dma.c
-@@ -1027,6 +1027,8 @@
+@@ -1047,6 +1047,8 @@ int mt7996_dma_reset(struct mt7996_dev *
  	u32 hif1_ofs = MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0);
  	int i, ret;
  
@@ -23,10 +23,10 @@ Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
  		mt7996_mac_save_key_pn(dev);
 --- a/mt7996/mac.c
 +++ b/mt7996/mac.c
-@@ -2767,6 +2767,8 @@
- 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
- 		mtk_wed_device_stop(&dev->mt76.mmio.wed);
+@@ -2884,6 +2884,8 @@ void mt7996_mac_reset_work(struct work_s
+ 		 wiphy_name(hw->wiphy));
  
+ 	mt7996_wed_stop(dev);
 +	/* The radio has dropped what the NPU queued to it. */
 +	an7552_npu_radio_lost(dev->mt76.mmio.an7552);
  	an7552_npu_stop(dev->mt76.mmio.an7552);
