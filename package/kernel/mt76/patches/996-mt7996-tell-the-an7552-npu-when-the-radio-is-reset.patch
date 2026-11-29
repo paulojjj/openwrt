@@ -1,0 +1,34 @@
+From: Pavel Bragin <pabragin@yandex.ru>
+Subject: [PATCH] wifi: mt76: mt7996: tell the AN7552 NPU when the radio is reset
+
+The NPU stop waits for the radio to complete the frames the NPU queued to
+it. In an L1 SER recovery and in a full reset the radio has dropped them,
+the wait timed out and the NPU was left in a failed state, which killed
+both Wi-Fi and the Ethernet side of the NPU until a power cycle.
+
+Mark the radio as lost before stopping the NPU on both reset paths.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+--- a/mt7996/dma.c
++++ b/mt7996/dma.c
+@@ -1027,6 +1027,8 @@
+ 	u32 hif1_ofs = MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0);
+ 	int i, ret;
+ 
++	/* Every caller resets the radio, which drops the NPU's TX frames. */
++	an7552_npu_radio_lost(dev->mt76.mmio.an7552);
+ 	an7552_npu_stop(dev->mt76.mmio.an7552);
+ 	if (force) {
+ 		mt7996_mac_save_key_pn(dev);
+--- a/mt7996/mac.c
++++ b/mt7996/mac.c
+@@ -2767,6 +2767,8 @@
+ 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+ 		mtk_wed_device_stop(&dev->mt76.mmio.wed);
+ 
++	/* The radio has dropped what the NPU queued to it. */
++	an7552_npu_radio_lost(dev->mt76.mmio.an7552);
+ 	an7552_npu_stop(dev->mt76.mmio.an7552);
+ 	mt7996_npu_hw_stop(dev);
+ 	ieee80211_stop_queues(mt76_hw(dev));

@@ -1,0 +1,151 @@
+From: Pavel Bragin <pabragin@yandex.ru>
+Subject: [PATCH] net: airoha: an7552: do not wait for a radio in reset when stopping
+
+an7552_npu_stop() drains the Ethernet -> Wi-Fi direction: it waits until
+the firmware has consumed the TDMA rings and until the radio has completed
+every frame queued to it directly. When the stop is part of a radio
+recovery neither can happen. The radio does not take frames, so the
+firmware cannot finish the ring, and it has dropped the frames it held, so
+their TXFREE never comes. The drain timed out, the NPU was marked failed,
+an7552_npu_prepare() returned -EIO and the recovery could not complete:
+
+  an7552-npu: direct packets still owned by radio; ...
+  an7552-npu: TDMA drain failed; reserved buffers retained
+  mt7996e: NPU recovery failed: -5
+  mt7996e: chip full reset failed   (repeated forever)
+
+The TDMA rings then stayed detached, so the Ethernet side of the access
+point stopped as well. Seen on an L1 SER during a Wi-Fi download.
+
+Add an7552_npu_radio_lost() for the radio driver to call before the stop.
+The stop then only waits for the TDMA engine and for the firmware to leave
+both bands. The firmware rebuilds its buffer and token pool when both bands
+start again, so nothing is leaked.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+--- a/drivers/net/ethernet/airoha/an7552_npu.c
++++ b/drivers/net/ethernet/airoha/an7552_npu.c
+@@ -44,6 +44,8 @@
+ 	/* Protects the shared replay command mailbox and staging buffer. */
+ 	spinlock_t pn_lock;
+ 	bool attached, running, failed, stopping, pn_failed;
++	/* The radio is being reset and has dropped the frames it held. */
++	bool radio_lost;
+ 	bool ppe_enabled, tdma_enabled;
+ 	u32 pn_sequence, errors;
+ 	int queue_error;
+@@ -872,8 +874,19 @@
+ 			usleep_range(1000, 2000);
+ 		}
+ 	}
++	ctx->radio_lost = false;
+ }
+ EXPORT_SYMBOL_GPL(an7552_npu_stop);
++
++/* Call before an7552_npu_stop() when the radio is being reset: the stop then
++ * does not wait for frames the radio will never complete.
++ */
++void an7552_npu_radio_lost(struct an7552_npu *ctx)
++{
++	if (ctx && ctx->running && !ctx->stopping)
++		ctx->radio_lost = true;
++}
++EXPORT_SYMBOL_GPL(an7552_npu_radio_lost);
+ 
+ static int an7552_npu_forward_setup(struct an7552_npu *ctx, u32 band, u32 bss,
+ 				    u32 wcid, u32 flags, u32 start,
+@@ -903,7 +916,7 @@
+ 	return 0;
+ }
+ 
+-static int an7552_npu_forward_stop(struct an7552_npu *ctx)
++static int an7552_npu_forward_stop(struct an7552_npu *ctx, bool lost)
+ {
+ 	void __iomem *control = ctx->regs + 0x3000 + AN7552_FORWARD_CONTROL;
+ 	u32 completed;
+@@ -911,16 +924,26 @@
+ 
+ 	if (!ctx->running)
+ 		return -ENODEV;
+-	ret = readl_poll_timeout(control + 36, completed,
+-				 completed == readl(control + 32), 100, 500000);
+-	if (ret) {
+-		dev_err(ctx->dev,
+-			" direct packets still owned by radio; preserve reserved buffers until reset\n");
+-		return ret;
++	if (!lost) {
++		ret = readl_poll_timeout(control + 36, completed,
++					 completed == readl(control + 32), 100,
++					 500000);
++		if (ret) {
++			dev_err(ctx->dev,
++				" direct packets still owned by radio; preserve reserved buffers until reset\n");
++			return ret;
++		}
+ 	}
+ 	writel(0, control);
+-	return readl_poll_timeout(control + 56, completed, !completed, 100,
+-				  100000);
++	ret = readl_poll_timeout(control + 56, completed, !completed, 100,
++				 100000);
++	/* A radio in reset never completes the frames it held. The firmware
++	 * has left both bands and rebuilds its buffer and token pool on the
++	 * next start; drop the counters that would report the ring as busy.
++	 */
++	if (!ret && lost)
++		memset_io(control, 0, 64);
++	return ret;
+ }
+ 
+ bool an7552_npu_forward_path(struct an7552_npu *ctx, u32 band, u32 bss,
+@@ -1112,6 +1135,7 @@
+ static void tdma_stop(struct an7552_npu *ctx)
+ {
+ 	void __iomem *control = ctx->regs + 0x3000;
++	bool lost = ctx->radio_lost;
+ 	u32 value;
+ 	unsigned int q, i;
+ 	int ret;
+@@ -1121,7 +1145,10 @@
+ 	writel(readl(ctx->fe + 0xa04) & ~BIT(2), ctx->fe + 0xa04);
+ 	ret = readl_poll_timeout(ctx->fe + 0xa04, value, !(value & BIT(3)), 100,
+ 				 100000);
+-	if (!ret) {
++	/* The firmware cannot hand frames to a radio in reset, so it would
++	 * never finish the ring: what is left there is dropped.
++	 */
++	if (!ret && !lost) {
+ 		for (q = 0; q < 2; q++) {
+ 			ret = readl_poll_timeout(
+ 				control + AN7552_TDMA_CONTROL + 4 + q * 4,
+@@ -1132,7 +1159,7 @@
+ 		}
+ 	}
+ 	if (!ret)
+-		ret = an7552_npu_forward_stop(ctx);
++		ret = an7552_npu_forward_stop(ctx, lost);
+ 	writel(0, control + AN7552_TDMA_CONTROL);
+ 	if (readl_poll_timeout(control + AN7552_STRIDE + 48, value, !value, 100,
+ 			       100000))
+--- a/include/linux/soc/airoha/an7552_npu.h
++++ b/include/linux/soc/airoha/an7552_npu.h
+@@ -39,6 +39,7 @@
+ void an7552_npu_tx_setup(struct an7552_npu *ctx, unsigned int band, u32 base,
+ 			 u32 count);
+ void an7552_npu_stop(struct an7552_npu *ctx);
++void an7552_npu_radio_lost(struct an7552_npu *ctx);
+ int an7552_npu_prepare(struct an7552_npu *ctx, bool full);
+ int an7552_npu_queues_start(struct an7552_npu *ctx);
+ int an7552_npu_start(struct an7552_npu *ctx);
+@@ -180,6 +181,10 @@
+ {
+ }
+ 
++static inline void an7552_npu_radio_lost(struct an7552_npu *ctx)
++{
++}
++
+ static inline bool an7552_npu_forward_path(struct an7552_npu *ctx, u32 band,
+ 					   u32 bss, u32 wcid)
+ {
