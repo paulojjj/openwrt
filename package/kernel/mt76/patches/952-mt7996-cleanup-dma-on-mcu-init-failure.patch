@@ -6,14 +6,18 @@ must release the resources allocated before the failed firmware request.
 
 Signed-off-by: Iscle <albertiscle9@gmail.com>
 ---
+diff --git a/mt7996/init.c b/mt7996/init.c
+index 4638bbcb..7f840a92 100644
 --- a/mt7996/init.c
 +++ b/mt7996/init.c
-@@ -1305,8 +1305,17 @@
+@@ -1319,8 +1319,19 @@ static int mt7996_init_hardware(struct mt7996_dev *dev)
  	set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
  
  	ret = mt7996_mcu_init(dev);
 -	if (ret)
 +	if (ret) {
++		int idx;
++
 +		clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
 +		mt7996_irq_disable(dev, ~0);
 +		tasklet_kill(&dev->mt76.irq_tasklet);

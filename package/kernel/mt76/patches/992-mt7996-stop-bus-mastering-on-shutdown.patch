@@ -7,9 +7,11 @@ next image.
 
 Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
 ---
---- a/mt7996/pci.c	2026-10-15 14:52:28.850268670 +0000
-+++ b/mt7996/pci.c	2026-10-15 14:52:28.859350336 +0000
-@@ -249,11 +249,20 @@
+diff --git a/mt7996/pci.c b/mt7996/pci.c
+index 307a9429..3e843023 100644
+--- a/mt7996/pci.c
++++ b/mt7996/pci.c
+@@ -249,11 +249,20 @@ static void mt7996_pci_remove(struct pci_dev *pdev)
  	mt7996_unregister_device(dev);
  }
  
@@ -30,7 +32,7 @@ Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
  };
  
  struct pci_driver mt7996_pci_driver = {
-@@ -261,6 +270,7 @@
+@@ -261,6 +270,7 @@ struct pci_driver mt7996_pci_driver = {
  	.id_table	= mt7996_pci_device_table,
  	.probe		= mt7996_pci_probe,
  	.remove		= mt7996_pci_remove,
