@@ -1,0 +1,43 @@
+From: Pavel Bragin <pabragin@yandex.ru>
+Subject: [PATCH] wifi: mt76: mt7996: keep the RX path for monitor with hardware RRO
+
+Bringing a monitor interface up puts the firmware into sniffer mode and
+switches RX header translation off. With hardware RRO and traffic on the
+radio the sniffer command hangs the MDP receive processor: the PSE queue
+MDP_RDPIOC1 stays non-empty, MDP RX stops draining and about 40 ms later
+the firmware raises MDP_RDP_HANG and runs an L1 SER. On the Xiaomi BE5000
+with the AN7552 NPU a 1.5 s monitor window every 10 s under a 1.6 Gbit/s
+upload gave a SER within 0.15 s of about every tenth window. Without
+header translation the radio also hands over raw A-MSDUs of several
+buffers, which the NPU cannot forward.
+
+With hardware RRO leave header translation on and skip the sniffer
+command. The RX filter alone still gives a monitor interface the frames of
+other BSSs: 86 monitor windows in 16 minutes of upload, no SER.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+--- a/mt7996/main.c
++++ b/mt7996/main.c
+@@ -760,10 +760,18 @@ static void mt7996_set_monitor(struct mt
+ 
+ 	mt76_rmw_field(dev, MT_DMA_DCR0(phy->mt76->band_idx),
+ 		       MT_DMA_DCR0_RXD_G5_EN, enabled);
+-	mt76_rmw_field(dev, MT_MDP_DCR0,
+-		       MT_MDP_DCR0_RX_HDR_TRANS_EN, !mt7996_monitor_active(dev));
++	/* With hardware RRO the reorder engine and the NPU work on translated
++	 * frames, and the sniffer command hangs the MDP receive processor
++	 * under traffic (L1 SER, MDP_RDP_HANG). Leave both alone: the RX
++	 * filter alone still gives a monitor interface the frames of other
++	 * BSSs.
++	 */
++	if (!mt7996_has_hwrro(dev))
++		mt76_rmw_field(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN,
++			       !mt7996_monitor_active(dev));
+ 	mt7996_phy_set_rxfilter(phy);
+-	mt7996_mcu_set_sniffer_mode(phy, enabled);
++	if (!mt7996_has_hwrro(dev))
++		mt7996_mcu_set_sniffer_mode(phy, enabled);
+ }
+ 
+ static int mt7996_add_interface(struct ieee80211_hw *hw,
