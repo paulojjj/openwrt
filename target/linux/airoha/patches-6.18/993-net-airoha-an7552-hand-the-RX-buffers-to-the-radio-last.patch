@@ -1,0 +1,87 @@
+From: Pavel Bragin <pabragin@yandex.ru>
+Subject: [PATCH] net: airoha: an7552: hand the RX buffers to the radio last
+
+an7552_npu_rro_setup() armed the two MT7992 RRO data rings (base, size,
+CPU index) first and only then, after initialising 1536 completion
+descriptors, wrote the base of the NPU completion ring. In between the
+radio already had receive buffers while its completion ring registers
+still pointed at the ring mt76 had installed. A frame received in that
+window was reported through the old ring and moved the completion DMA
+index, so the radio continued at index N of the NPU ring while the NPU
+firmware waited for index 0 forever. Nothing was received on either band
+until a reboot.
+
+At boot no station transmits yet. After an L1 SER under upload load the
+stations transmit all the time, and every recovery ended like this: the
+radio filled the completion ring (DMA index 0x5fe) and the firmware read
+index stayed at 0.
+
+Take the buffers away from the radio before touching anything, check that
+all three rings are at index 0, and arm the data rings as the last step,
+after the completion ring and the index memory are installed.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+--- a/drivers/net/ethernet/airoha/an7552_npu.c
++++ b/drivers/net/ethernet/airoha/an7552_npu.c
+@@ -439,8 +439,6 @@
+ 	if (!radio)
+ 		return -ENOMEM;
+ 	ret = -EINVAL;
+-	if (readl(radio + 0x5c))
+-		goto release;
+ 	for (band = 0; band < 2; band++) {
+ 		if ((bases[band] & 15) || bases[band] < 0x80000000 ||
+ 		    bases[band] > 0xa0000000 - count * 16 ||
+@@ -452,10 +450,22 @@
+ 			ret = -ENOMEM;
+ 			goto release;
+ 		}
+-		if (readl(data_regs[band] + 12) || capacity[band] < 1536 ||
+-		    capacity[band] > 2048)
++		if (capacity[band] < 1536 || capacity[band] > 2048)
+ 			goto release;
++		/* Leave the radio no receive buffer until every ring below is
++		 * in place. With a buffer it could report a frame through the
++		 * completion ring that is still installed from before.
++		 */
++		writel(readl(data_regs[band] + 12), data_regs[band] + 8);
+ 	}
++	/* The rings restart at index 0, which the firmware assumes too. */
++	if (readl(radio + 0x5c) || readl(data_regs[0] + 12) ||
++	    readl(data_regs[1] + 12)) {
++		dev_err(ctx->dev, "RRO rings are not idle: %08x %08x %08x\n",
++			readl(radio + 0x5c), readl(data_regs[0] + 12),
++			readl(data_regs[1] + 12));
++		goto release;
++	}
+ 	writel(0, ctx->regs + 0x30d03c);
+ 	if (!ctx->rro_irq) {
+ 		ret = platform_get_irq(to_platform_device(ctx->dev), 5);
+@@ -499,11 +509,6 @@
+ 		writel(count - 2, control + 20);
+ 		writel(count - 1, control + 24);
+ 		writel(capacity[band], control + 44);
+-		writel(AN7552_RX_DATA_RING_HOST + band * 0x8000,
+-		       data_regs[band]);
+-		writel((readl(data_regs[band] + 4) & ~0xfffU) | count,
+-		       data_regs[band] + 4);
+-		writel(count - 2, data_regs[band] + 8);
+ 	}
+ 	for (i = 0; i < count; i++) {
+ 		void __iomem *desc =
+@@ -533,6 +538,14 @@
+ 	writel(BIT(18), ctx->regs + 0x30d030);
+ 	/* Publish receive rings before allowing the firmware to consume them. */
+ 	wmb();
++	/* Hand the buffers to the radio last: from here on it receives. */
++	for (band = 0; band < 2; band++) {
++		writel(AN7552_RX_DATA_RING_HOST + band * 0x8000,
++		       data_regs[band]);
++		writel((readl(data_regs[band] + 4) & ~0xfffU) | count,
++		       data_regs[band] + 4);
++		writel(count - 2, data_regs[band] + 8);
++	}
+ 	if (native_ppe_start(ctx))
+ 		dev_warn(ctx->dev,
+ 			 " PPE setup failed, keeping CPU receive path\n");
