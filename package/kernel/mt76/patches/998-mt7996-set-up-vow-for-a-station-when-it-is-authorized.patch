@@ -1,0 +1,36 @@
+From: Pavel Bragin <pabragin@yandex.ru>
+Subject: [PATCH] wifi: mt76: mt7996: set up VoW for a station when it is authorized
+
+mt7996_mcu_add_sta() sends the per-station VoW commands right after the
+STA_REC, both when a station associates and when it is authorized. The
+STA_REC goes through the WA processor and UNI_VOW_DRR_CTRL goes straight
+to WM. After the STA_REC that creates the station the firmware sometimes
+rejects the command, apparently because WM does not know the station yet:
+
+  Message 00120037 (seq 6) cid 0037 failed: firmware status 0xc0000001
+
+On the Xiaomi BE5000 this happened on 5 of 32 associations. The commands
+are sent again on authorization, where they succeed.
+
+Send them for a station only on authorization: 42 associations, no
+rejected command.
+
+Signed-off-by: Pavel Bragin <pabragin@yandex.ru>
+---
+--- a/mt7996/mcu.c
++++ b/mt7996/mcu.c
+@@ -3427,6 +3427,14 @@ out:
+ 	if (ret || conn_state == CONN_STATE_DISCONNECT)
+ 		return ret;
+ 
++	/* The STA_REC goes through the WA processor and the VoW commands go
++	 * straight to WM, so right after the STA_REC that creates a station
++	 * WM may not know it yet and rejects UNI_VOW_DRR_CTRL with
++	 * 0xc0000001. Set a station up once, when it is authorized.
++	 */
++	if (msta_link && conn_state != CONN_STATE_PORT_SECURE)
++		return 0;
++
+ 	mt7996_mcu_sta_init_vow(dev, &link->mt76, wcid, weight);
+ 
+ 	return 0;
