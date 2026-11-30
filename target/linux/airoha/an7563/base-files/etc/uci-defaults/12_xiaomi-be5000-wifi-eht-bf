@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+# The hostapd config generator of wifi-scripts writes he_su_beamformer,
+# he_su_beamformee and he_mu_beamformer but no EHT counterpart, so hostapd
+# leaves EHT SU/MU beamformer off and mt7996 never sounds an EHT client:
+# no explicit beamforming for Wi-Fi 7 stations, which then get EHT-MCS 9-11
+# with 1-3% PER instead of EHT-MCS 12-13. Turn them on for every radio
+# that does not set them already.
+
+. /lib/functions.sh
+
+case "$(board_name)" in xiaomi,be5000|xiaomi,be5000-stock) ;; *) exit 0 ;; esac
+
+[ -s /etc/config/wireless ] || /sbin/wifi config
+
+for radio in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+	opts="$(uci -q get wireless.$radio.hostapd_options)"
+	for o in eht_su_beamformer eht_su_beamformee eht_mu_beamformer; do
+		echo "$opts" | grep -q "$o=" && continue
+		uci add_list wireless.$radio.hostapd_options=$o=1
+	done
+done
+uci commit wireless
+
+exit 0
