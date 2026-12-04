@@ -255,8 +255,9 @@
 	status = "okay";
 };
 
+/* The numbers on the case run against the switch ports: "1" is port 3 */
 &gsw_port1 {
-	label = "lan1";
+	label = "lan3";
 	status = "okay";
 };
 
@@ -266,6 +267,6 @@
 };
 
 &gsw_port3 {
-	label = "lan3";
+	label = "lan1";
 	status = "okay";
 };
