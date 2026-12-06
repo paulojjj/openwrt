@@ -18,6 +18,13 @@ check to mac80211, which still uses the old key), switch the radio, wait
 for the frames decrypted with the old key to drain (the NPU reorder holds
 one for at most ~20 ms) and arm the counters only then. The first install
 of a key and the restore of the same key are unchanged.
+
+mac80211 does such a replace as DISABLE_KEY of the old key followed by
+SET_KEY of the new one, and DISABLE_KEY freed the saved NPU key, so the
+SET_KEY looked like a first install and the replace path never ran: the
+client still went mute in about 1 of 15 to 30 rekeys. Keep the NPU key
+on DISABLE_KEY (it is freed with the station). With that, 0 mute
+periods in the rekey test where the old code had 2 in 30.
 ---
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
@@ -37,7 +44,24 @@ of a key and the restore of the same key are unchanged.
  	int idx = key->keyidx;
  	u8 *wcid_keyidx;
  	bool is_bigtk;
-@@ -304,6 +306,7 @@
+@@ -278,8 +280,14 @@
+ 				  key->cipher == WLAN_CIPHER_SUITE_GCMP ||
+ 				  key->cipher == WLAN_CIPHER_SUITE_GCMP_256;
+ 
+-		if (cmd == DISABLE_KEY || !npu_cipher ||
+-		    key->keylen > sizeof(msta->npu_key[link_id]->key)) {
++		if (cmd == DISABLE_KEY) {
++			/* mac80211 replaces a PTK in place with DISABLE_KEY
++			 * of the old key and SET_KEY of the new one. Keep the
++			 * old key, so that the SET_KEY is seen as a replace;
++			 * it is freed with the station.
++			 */
++		} else if (!npu_cipher ||
++			   key->keylen > sizeof(msta->npu_key[link_id]->key)) {
+ 			kfree_sensitive(msta->npu_key[link_id]);
+ 			msta->npu_key[link_id] = NULL;
+ 		} else {
+@@ -304,6 +312,7 @@
  			} else {
  				npu_key->saved = false;
  				npu_key->error = 0;
@@ -45,7 +69,7 @@ of a key and the restore of the same key are unchanged.
  			}
  			memcpy(npu_key->key, key->key, key->keylen);
  			npu_key->keylen = key->keylen;
-@@ -359,7 +362,17 @@
+@@ -359,7 +368,17 @@
  	if (cmd != SET_KEY && !is_bigtk)
  		return 0;
  
@@ -64,7 +88,7 @@ of a key and the restore of the same key are unchanged.
  				    npu_key && npu_key->saved ?
  				    &npu_key->pn[0][0] : NULL);
  	if (err)
-@@ -373,6 +386,11 @@
+@@ -373,6 +392,11 @@
  	err = mt7996_mcu_add_key(&dev->mt76, link, key,
  				 MCU_WMWA_UNI_CMD(STA_REC_UPDATE),
  				 &msta_link->wcid, cmd);
