@@ -1,0 +1,42 @@
+From: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+Subject: [PATCH] net: airoha: an7552: keep the station frame format across a rekey
+
+The firmware forwards to a station on its fast TX path only after it has
+learned the frame format (station word 4, 0x80 or 0x88) from a data frame
+the host sent to that station; until then it drops every frame. mt7996
+revokes and re-grants the station around every pairwise key install, and
+an7552_npu_station_set() cleared word 4 each time. After a PTK rekey with
+the traffic offloaded the host often sends the station nothing for many
+seconds, so the downlink to it stopped until the next host frame:
+Xiaomi BE5000, AX210 receiving 4 x 300 Mbit/s UDP, PTK every 20 s -> 26 s
+with no traffic after a rekey; with the NPU disabled, none.
+
+Keep word 4 while the station identity (band, BSS, address) is unchanged;
+clear it when a different station takes the entry. The firmware still
+overwrites it from the next host frame.
+
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+--- a/drivers/net/ethernet/airoha/an7552_npu.c
++++ b/drivers/net/ethernet/airoha/an7552_npu.c
+@@ -109,7 +109,19 @@
+ 	writel(0, entry);
+ 	if (!authorized)
+ 		writel(0, ctx->ram + 0x110000 + wcid * 256);
+-	writel(0, entry + 16);
++	/* Word 4 is the frame format the firmware learned from a host frame
++	 * to this station; its fast TX path drops frames until it is set.
++	 * Keep it while the identity stays the same: set_key revokes and
++	 * re-grants the station around every key install, and after a PTK
++	 * rekey the host may not send the station anything for many seconds.
++	 */
++	if (authorized &&
++	    (readl(entry + 4) != (band | (bss << 8)) ||
++	     readl(entry + 8) != ((u32)address[0] | ((u32)address[1] << 8) |
++				  ((u32)address[2] << 16) |
++				  ((u32)address[3] << 24)) ||
++	     readl(entry + 12) != ((u32)address[4] | ((u32)address[5] << 8))))
++		writel(0, entry + 16);
+ 	if (authorized) {
+ 		writel(band | (bss << 8), entry + 4);
+ 		writel((u32)address[0] | ((u32)address[1] << 8) |
