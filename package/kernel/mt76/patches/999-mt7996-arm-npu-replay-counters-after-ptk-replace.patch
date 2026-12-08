@@ -15,8 +15,12 @@ PN 1, was a replay.
 
 On a replace, revoke the NPU entry first (the host path then leaves the
 check to mac80211, which still uses the old key), switch the radio, wait
-for the frames decrypted with the old key to drain (the NPU reorder holds
-one for at most ~20 ms) and arm the counters only then. The first install
+for the frames decrypted with the old key to drain and arm the counters
+only then. The hardware RRO releases a frame it holds after at most twice
+its flush timeout (128 or 512, set at init; 1064 ms of wait on the MT7992
+REV1 here) and the NPU reorder after ~20 ms more: with a fixed 50 ms an old
+frame still came through in about 1 of 26 rekeys, one at 245 ms after the
+switch, so derive the wait from the RRO timeout instead. The first install
 of a key and the restore of the same key are unchanged.
 
 mac80211 does such a replace as DISABLE_KEY of the old key followed by
@@ -25,7 +29,29 @@ SET_KEY looked like a first install and the replace path never ran: the
 client still went mute in about 1 of 15 to 30 rekeys. Keep the NPU key
 on DISABLE_KEY (it is freed with the station). With that, 0 mute
 periods in the rekey test where the old code had 2 in 30.
+
+Measured per rekey with a fast test (PTK every 3 s, 600 Mb/s UDP upload,
+NPU replay counters sampled every 2 ms): old frame accepted after arming
+in 3 of 26 rekeys with no wait, 1 of 26 at 50 ms, 1 of 236 at 200 ms,
+0 of 393 at 300 ms and 0 of 111 with this patch. During the wait the
+station's receive path goes through the host (~30 Mb/s here), once per
+PTK replace.
 ---
+--- a/mt7996/init.c
++++ b/mt7996/init.c
+@@ -670,10 +670,8 @@
+ 	}
+ 
+ 	if (mt7996_has_hwrro(dev)) {
+-		u16 timeout;
+-
+-		timeout = mt76_rr(dev, MT_HW_REV) == MT_HW_REV1 ? 512 : 128;
+-		mt7996_mcu_set_rro(dev, UNI_RRO_SET_FLUSH_TIMEOUT, timeout);
++		mt7996_mcu_set_rro(dev, UNI_RRO_SET_FLUSH_TIMEOUT,
++				   mt7996_rro_flush_timeout(dev));
+ 		mt7996_mcu_set_rro(dev, UNI_RRO_SET_BYPASS_MODE,
+ 				   is_mt7996(&dev->mt76) ? 1 : 2);
+ 		mt7996_mcu_set_rro(dev, UNI_RRO_SET_TXFREE_PATH,
 --- a/mt7996/main.c
 +++ b/mt7996/main.c
 @@ -3,6 +3,7 @@
@@ -69,7 +95,7 @@ periods in the rekey test where the old code had 2 in 30.
  			}
  			memcpy(npu_key->key, key->key, key->keylen);
  			npu_key->keylen = key->keylen;
-@@ -359,7 +368,17 @@
+@@ -359,7 +368,18 @@
  	if (cmd != SET_KEY && !is_bigtk)
  		return 0;
  
@@ -77,8 +103,9 @@ periods in the rekey test where the old code had 2 in 30.
 +	/* A PTK replaced under traffic (no Extended Key ID, same key index):
 +	 * the radio keeps decrypting with the old key until the MCU command
 +	 * below, and those frames, with the old key's high PN, are checked
-+	 * after it on the way through the NPU (the reorder holds a frame up
-+	 * to ~20 ms). Armed now, the fresh replay counters would take that
++	 * after it on the way through the NPU (the radio RRO holds a frame up
++	 * to twice its flush timeout, 256 ms, the NPU reorder ~20 ms more).
++	 * Armed now, the fresh replay counters would take that
 +	 * PN and drop every frame of the new key as a replay until the next
 +	 * rekey. Revoke the NPU entry (mac80211 checks with the old key
 +	 * meanwhile), switch the radio, let the old frames drain, then arm.
@@ -88,15 +115,33 @@ periods in the rekey test where the old code had 2 in 30.
  				    npu_key && npu_key->saved ?
  				    &npu_key->pn[0][0] : NULL);
  	if (err)
-@@ -373,6 +392,11 @@
+@@ -373,6 +393,14 @@
  	err = mt7996_mcu_add_key(&dev->mt76, link, key,
  				 MCU_WMWA_UNI_CMD(STA_REC_UPDATE),
  				 &msta_link->wcid, cmd);
 +	if (!err && npu_replace) {
-+		msleep(50);
++		/* The radio RRO releases a frame it holds after at most
++		 * twice its flush timeout, the NPU reorder after ~20 ms.
++		 */
++		msleep(2 * mt7996_rro_flush_timeout(dev) + 40);
 +		err = mt76_wcid_key_setup_pn(&dev->mt76, &msta_link->wcid,
 +					    key, NULL);
 +	}
  	if (!err && cmd == SET_KEY && key->keyidx < 4 &&
  	    is_mt7992(&dev->mt76))
  		msta_link->data_key = key;
+--- a/mt7996/mt7996.h
++++ b/mt7996/mt7996.h
+@@ -958,6 +958,12 @@
+ 	return dev->mt76.hwrro_mode != MT76_HWRRO_OFF;
+ }
+ 
++/* Hardware RRO flush timeout for one session, in ms; all sessions: 2x */
++static inline u16 mt7996_rro_flush_timeout(struct mt7996_dev *dev)
++{
++	return mt76_rr(dev, MT_HW_REV) == MT_HW_REV1 ? 512 : 128;
++}
++
+ static inline u8 mt7996_max_interface_num(struct mt7996_dev *dev)
+ {
+ 	return min(MT7996_MAX_INTERFACES * (1 + mt7996_band_valid(dev, MT_BAND1) +
