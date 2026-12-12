@@ -4,12 +4,13 @@
 /*
  * Xiaomi BE5000 (RD18) on the stock Xiaomi bootloader.
  *
- * The stock BL2/U-Boot and the stock flash layout are kept: no partition is
- * written, and the image is loaded from the U-Boot prompt
- * ("tftpboot 0x86000000 <initramfs>; bootm 0x86000000").  Installing to the
- * second firmware slot (tclinux_slave) comes later.  The 2.5G WAN port
- * (EN8811H on GDM2) and the Ethernet switch need the frame engine, which
- * this base does not support yet.
+ * The stock BL2/U-Boot and the stock flash layout are kept.  The stock U-Boot
+ * boots one of two firmware slots: the stock firmware stays in the first one
+ * (tclinux) and OpenWrt goes into the second one (tclinux_slave), split here
+ * into "kernel" (the FIP + FIT the U-Boot reads) and "ubi".  The only other
+ * area ever written is the u-boot-env block that holds the dual-boot flags.
+ * The 2.5G WAN port (EN8811H on GDM2) and the Ethernet switch need the frame
+ * engine, which this base does not support yet.
  */
 /memreserve/ 0x80000000 0x88000;
 
@@ -23,6 +24,10 @@
 	compatible = "xiaomi,be5000", "airoha,an7563";
 
 	aliases {
+		led-boot = &led_status_orange;
+		led-failsafe = &led_status_orange;
+		led-running = &led_status_blue;
+		led-upgrade = &led_status_orange;
 		serial0 = &uart1;
 	};
 
@@ -130,8 +135,9 @@
 
 /*
  * SPI-NAND with the EcoNet BMT of the stock firmware (BMT in block 1023, BBT
- * in block 943, pool of 81).  No write property: the tables are only read.
- * Every partition is read-only for now.
+ * in block 943, pool of 81).  The stock bootloader owns these tables: no
+ * remapping, and writes only reach the chip inside the env block of
+ * u-boot-env and the second firmware slot (mediatek,bmt-write-window).
  */
 &snfi {
 	status = "okay";
@@ -141,6 +147,8 @@
 	econet,bmt;
 	econet,bbt-table-size = <250>;
 	econet,assert-reserve-size = <81>;
+	/* env block of u-boot-env; tclinux_slave = kernel + ubi */
+	mediatek,bmt-write-window = <0x80000 0x20000>, <0x2a00000 0x2400000>;
 
 	partitions {
 		compatible = "fixed-partitions";
@@ -148,7 +156,8 @@
 		#size-cells = <1>;
 
 		partition@0 { label = "bootloader"; reg = <0x0 0x80000>; read-only; };
-		partition@80000 { label = "u-boot-env"; reg = <0x80000 0x80000>; read-only; };
+		/* only the first erase block, with the env, is in the write window */
+		partition@80000 { label = "u-boot-env"; reg = <0x80000 0x80000>; };
 		partition@100000 { label = "bdata"; reg = <0x100000 0x80000>; read-only; };
 
 		partition@180000 {
@@ -170,7 +179,19 @@
 		partition@580000 { label = "crash"; reg = <0x580000 0x40000>; read-only; };
 		partition@5c0000 { label = "crash_log"; reg = <0x5c0000 0x40000>; read-only; };
 		partition@600000 { label = "tclinux"; reg = <0x600000 0x2400000>; read-only; };
-		partition@2a00000 { label = "tclinux_slave"; reg = <0x2a00000 0x2400000>; read-only; };
+
+		/* tclinux_slave, the second firmware slot */
+		partition@2a00000 {
+			label = "kernel";
+			reg = <0x2a00000 0x800000>;
+		};
+
+		partition@3200000 {
+			label = "ubi";
+			reg = <0x3200000 0x1c00000>;
+			compatible = "linux,ubi";
+		};
+
 		partition@4e00000 { label = "overlay"; reg = <0x4e00000 0x2000000>; read-only; };
 		partition@6c00000 { label = "art"; reg = <0x6c00000 0x400000>; read-only; };
 	};

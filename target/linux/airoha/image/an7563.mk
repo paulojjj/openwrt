@@ -51,19 +51,40 @@ define Device/tplink_xx530v-v2
 endef
 TARGET_DEVICES += tplink_xx530v-v2
 
-# Xiaomi BE5000 on the stock Xiaomi bootloader: initramfs loaded from the
-# U-Boot prompt ("tftpboot 0x86000000 <initramfs>; bootm 0x86000000").
-# No flash image yet.
+# Xiaomi BE5000 on the stock Xiaomi bootloader, which keeps the stock firmware
+# in the first slot (tclinux) and boots OpenWrt from the second one
+# (tclinux_slave) after "flash imgread": it reads a FIP from the start of the
+# slot and boots the FIT behind it (see scripts/xiaomi-econet-fip.py). The
+# rest of the slot is a UBI partition with rootfs and rootfs_data, so the
+# sysupgrade.bin is a tar that nand_do_upgrade writes as on the TP-Link above.
+define Build/xiaomi-econet-fip
+	PATH=$(LINUX_DIR)/scripts/dtc:$(PATH) \
+	$(TOPDIR)/scripts/xiaomi-econet-fip.py \
+		--kernel $@ \
+		--kernel-raw $(KDIR)/$(KERNEL_NAME) \
+		--dtb $(KDIR)/image-$(firstword $(DEVICE_DTS)).dtb \
+		--load $(KERNEL_LOADADDR) \
+		--output $@.new
+	@mv $@.new $@
+endef
+
+# Recovery/installer: "tftpboot 0x86000000 <initramfs>; bootm 0x86000000"
+# from the U-Boot prompt.
 define Device/xiaomi_be5000
   DEVICE_VENDOR := Xiaomi
   DEVICE_MODEL := BE5000
   DEVICE_DTS := an7563-xiaomi-be5000
-  DEVICE_PACKAGES := kmod-mt7996e kmod-mt7992-23-firmware wpad-basic-mbedtls
+  DEVICE_PACKAGES := kmod-mt7996e kmod-mt7992-23-firmware wpad-basic-mbedtls \
+	kmod-pwm-airoha kmod-leds-pwm uboot-envtools
+  UBINIZE_OPTS := -E 5
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
   KERNEL_LOADADDR := 0x80088000
-  KERNEL := kernel-bin | lzma | \
-	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL_SIZE := 8192k
+  KERNEL := kernel-bin | lzma | xiaomi-econet-fip | check-size $$(KERNEL_SIZE)
   KERNEL_INITRAMFS := kernel-bin | lzma | \
 	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
-  IMAGES :=
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
 TARGET_DEVICES += xiaomi_be5000

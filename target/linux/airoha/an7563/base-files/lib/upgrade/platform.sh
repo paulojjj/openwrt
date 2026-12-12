@@ -8,7 +8,8 @@ platform_check_image() {
 	[ "$#" -gt 1 ] && return 1
 
 	case "$board" in
-	tplink,xx530v-v2)
+	tplink,xx530v-v2|\
+	xiaomi,be5000)
 		return 0
 		;;
 	esac
@@ -21,11 +22,14 @@ platform_check_image() {
 # mtd partition (0x620000, the address the stock U-Boot hardcodes) and the
 # second into the "rootfs"/"rootfs_data" volumes of the "ubi" partition.
 # The bootloader and oem partitions are read-only, so they cannot be hit.
+# The Xiaomi BE5000 is the same, with "kernel" and "ubi" in its second
+# firmware slot; the NAND write window keeps everything else out of reach.
 platform_do_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
-	tplink,xx530v-v2)
+	tplink,xx530v-v2|\
+	xiaomi,be5000)
 		nand_do_upgrade "$1"
 		;;
 	esac
