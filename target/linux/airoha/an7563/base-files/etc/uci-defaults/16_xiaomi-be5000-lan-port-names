@@ -9,7 +9,10 @@
 
 . /lib/functions.sh
 
-[ "$(board_name)" = xiaomi,be5000 ] || exit 0
+case "$(board_name)" in
+xiaomi,be5000|xiaomi,be5000-stock) ;;
+*) exit 0 ;;
+esac
 [ "$(uci -q get network.globals.be5000_lan_labels)" = 1 ] && exit 0
 
 # lan1 <-> lan3 in a list of device names; keeps ".VID" and ":t" suffixes
