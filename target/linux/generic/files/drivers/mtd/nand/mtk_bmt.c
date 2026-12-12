@@ -294,6 +294,120 @@ mtk_bmt_block_markbad(struct mtd_info *mtd, loff_t ofs)
 	return bmtd._block_markbad(mtd, (loff_t)block << bmtd.blk_shift);
 }
 
+/* -------- Physical write window -------- */
+
+/*
+ * Optional "mediatek,bmt-write-window = <start size> [, <start size> ...]"
+ * (bytes, erase block aligned, at most MTK_BMT_MAX_WIN pairs) on the NAND
+ * node. When the property is present, the low-level write and erase ops
+ * used both by the MTD core (after BMT translation) and by the BMT code
+ * itself (table updates, remap copies, reserve block erases) only reach
+ * the chip if the PHYSICAL range lies entirely inside one window; anything
+ * else, and every markbad, fails with -EROFS. This lets a device whose
+ * tables and partitions are owned by a vendor bootloader write only to its
+ * own partitions: whatever the mapping or remap logic does, the rest of
+ * the chip cannot be modified. An invalid property blocks every write.
+ * The checked ops stay in place after mtk_bmt_detach().
+ */
+#define MTK_BMT_MAX_WIN	4
+
+static struct {
+	u64 start;
+	u64 end;
+} bmt_win[MTK_BMT_MAX_WIN];
+static int bmt_win_count;
+static int (*bmt_win_write_oob)(struct mtd_info *mtd, loff_t to,
+				struct mtd_oob_ops *ops);
+static int (*bmt_win_erase)(struct mtd_info *mtd, struct erase_info *instr);
+
+static bool mtk_bmt_in_window(u64 addr, u64 len)
+{
+	int i;
+
+	if (!len)
+		return false;
+
+	for (i = 0; i < bmt_win_count; i++)
+		if (addr >= bmt_win[i].start && addr < bmt_win[i].end &&
+		    len <= bmt_win[i].end - addr)
+			return true;
+
+	return false;
+}
+
+static int mtk_bmt_win_write_oob(struct mtd_info *mtd, loff_t to,
+				 struct mtd_oob_ops *ops)
+{
+	/* an OOB-only write still programs a whole page */
+	u64 span = ops->len ? ops->len : mtd->writesize;
+
+	if (mtk_bmt_in_window(to, span))
+		return bmt_win_write_oob(mtd, to, ops);
+
+	pr_err_ratelimited("mtk_bmt: write at 0x%llx outside write window\n",
+			   (unsigned long long)to);
+	return -EROFS;
+}
+
+static int mtk_bmt_win_erase(struct mtd_info *mtd, struct erase_info *instr)
+{
+	if (mtk_bmt_in_window(instr->addr, instr->len))
+		return bmt_win_erase(mtd, instr);
+
+	pr_err_ratelimited("mtk_bmt: erase at 0x%llx outside write window\n",
+			   (unsigned long long)instr->addr);
+	instr->fail_addr = MTD_FAIL_ADDR_UNKNOWN;
+	return -EROFS;
+}
+
+static int mtk_bmt_win_block_markbad(struct mtd_info *mtd, loff_t ofs)
+{
+	pr_err_ratelimited("mtk_bmt: markbad at 0x%llx refused (write window)\n",
+			   (unsigned long long)ofs);
+	return -EROFS;
+}
+
+static void mtk_bmt_setup_write_window(struct mtd_info *mtd,
+				       struct device_node *np)
+{
+	const char *prop = "mediatek,bmt-write-window";
+	u32 win[2 * MTK_BMT_MAX_WIN];
+	int i, n;
+
+	bmt_win_count = 0;
+	n = of_property_count_u32_elems(np, prop);
+	if (n == -EINVAL)
+		return;		/* no property: unrestricted */
+
+	bmt_win_write_oob = bmtd._write_oob;
+	bmt_win_erase = bmtd._erase;
+	bmtd._write_oob = mtk_bmt_win_write_oob;
+	bmtd._erase = mtk_bmt_win_erase;
+	bmtd._block_markbad = mtk_bmt_win_block_markbad;
+
+	if (n <= 0 || n % 2 || n > (int)ARRAY_SIZE(win) ||
+	    of_property_read_u32_array(np, prop, win, n))
+		goto invalid;
+
+	for (i = 0; i < n; i += 2)
+		if (!win[i + 1] ||
+		    (win[i] | win[i + 1]) & (mtd->erasesize - 1) ||
+		    (u64)win[i] + win[i + 1] > mtd->size)
+			goto invalid;
+
+	for (i = 0; i < n; i += 2) {
+		bmt_win[i / 2].start = win[i];
+		bmt_win[i / 2].end = (u64)win[i] + win[i + 1];
+		pr_info("mtk_bmt: writes allowed only in phys 0x%08x-0x%08llx\n",
+			win[i], bmt_win[i / 2].end - 1);
+	}
+	bmt_win_count = n / 2;
+	return;
+
+invalid:
+	pr_err("mtk_bmt: invalid %s, all writes blocked\n", prop);
+}
+
 static void
 mtk_bmt_replace_ops(struct mtd_info *mtd)
 {
@@ -430,6 +544,7 @@ int mtk_bmt_attach(struct mtd_info *mtd)
 
 	bmtd.mtd = mtd;
 	mtk_bmt_replace_ops(mtd);
+	mtk_bmt_setup_write_window(mtd, np);
 
 	if (!of_property_read_u32(np, "mediatek,bmt-mtd-overridden-oobsize",
 				  &overridden_oobsize))
