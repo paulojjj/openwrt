@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+/*
+ * Xiaomi BE5000 (RD18) on the stock Xiaomi bootloader.
+ *
+ * The stock BL2/U-Boot and the stock flash layout are kept: no partition is
+ * written, and the image is loaded from the U-Boot prompt
+ * ("tftpboot 0x86000000 <initramfs>; bootm 0x86000000").  Installing to the
+ * second firmware slot (tclinux_slave) comes later.  The 2.5G WAN port
+ * (EN8811H on GDM2) and the Ethernet switch need the frame engine, which
+ * this base does not support yet.
+ */
+/memreserve/ 0x80000000 0x88000;
+
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include "an7563.dtsi"
+
+/ {
+	model = "Xiaomi BE5000";
+	compatible = "xiaomi,be5000", "airoha,an7563";
+
+	aliases {
+		serial0 = &uart1;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x20000000>;
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&an7563_pinctrl 5 GPIO_ACTIVE_LOW>;
+			debounce-interval = <100>;
+		};
+
+		mesh {
+			label = "mesh";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&an7563_pinctrl 12 GPIO_ACTIVE_LOW>;
+			debounce-interval = <100>;
+		};
+	};
+
+	pwm-leds {
+		compatible = "pwm-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&status_led_pins>;
+
+		led_status_blue: led-0 {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			pwms = <&an7563_pwm 1 4000000 0>;
+			max-brightness = <255>;
+			active-low;
+		};
+
+		led_status_orange: led-1 {
+			color = <LED_COLOR_ID_ORANGE>;
+			function = LED_FUNCTION_STATUS;
+			pwms = <&an7563_pwm 4 4000000 0>;
+			max-brightness = <255>;
+			active-low;
+			default-state = "on";
+		};
+	};
+};
+
+&an7563_pinctrl {
+	status_led_pins: status-led-pins {
+		mux {
+			function = "pwm";
+			groups = "gpio1", "gpio4";
+		};
+
+		conf {
+			pins = "gpio1", "gpio4";
+			output-enable;
+		};
+	};
+
+	wifi-enable-hog {
+		/* Stock BL2 drives GPIO 6 high from its embedded environment. */
+		gpio-hog;
+		gpios = <6 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi-enable";
+	};
+};
+
+&an7563_pwm {
+	status = "okay";
+};
+
+&pcie0 {
+	status = "okay";
+
+	pcie@0,0 {
+		device_type = "pci";
+		reg = <0x0000 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+
+		wifi@0,0 {
+			compatible = "mediatek,mt76";
+			nvmem-cells = <&wifi_eeprom>;
+			nvmem-cell-names = "eeprom";
+			reg = <0x0000 0 0 0 0>;
+		};
+	};
+};
+
+&pcie1 {
+	status = "okay";
+};
+
+/*
+ * SPI-NAND with the EcoNet BMT of the stock firmware (BMT in block 1023, BBT
+ * in block 943, pool of 81).  No write property: the tables are only read.
+ * Every partition is read-only for now.
+ */
+&snfi {
+	status = "okay";
+};
+
+&spi_nand {
+	econet,bmt;
+	econet,bbt-table-size = <250>;
+	econet,assert-reserve-size = <81>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 { label = "bootloader"; reg = <0x0 0x80000>; read-only; };
+		partition@80000 { label = "u-boot-env"; reg = <0x80000 0x80000>; read-only; };
+		partition@100000 { label = "bdata"; reg = <0x100000 0x80000>; read-only; };
+
+		partition@180000 {
+			label = "Factory";
+			reg = <0x180000 0x400000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				wifi_eeprom: eeprom@0 {
+					reg = <0x0 0x1e00>;
+				};
+			};
+		};
+
+		partition@580000 { label = "crash"; reg = <0x580000 0x40000>; read-only; };
+		partition@5c0000 { label = "crash_log"; reg = <0x5c0000 0x40000>; read-only; };
+		partition@600000 { label = "tclinux"; reg = <0x600000 0x2400000>; read-only; };
+		partition@2a00000 { label = "tclinux_slave"; reg = <0x2a00000 0x2400000>; read-only; };
+		partition@4e00000 { label = "overlay"; reg = <0x4e00000 0x2000000>; read-only; };
+		partition@6c00000 { label = "art"; reg = <0x6c00000 0x400000>; read-only; };
+	};
+};
+
+&switch {
+	ports {
+		/* The numbers on the case run against the switch ports: "1" is port 3 */
+		port@1 {
+			label = "lan3";
+			status = "okay";
+		};
+
+		port@2 {
+			label = "lan2";
+			status = "okay";
+		};
+
+		port@3 {
+			label = "lan1";
+			status = "okay";
+		};
+
+		port@4 {
+			status = "disabled";
+		};
+	};
+};
+
+/*
+ * The no-map QDMA buffers are allocated top-down, i.e. at the very top of
+ * DRAM. Without HIGHMEM, ARM's adjust_lowmem_bounds() skips no-map ranges,
+ * sees lowmem ending before the end of DRAM and drops all RAM from the
+ * first unaligned boundary (0x84000000): the kernel is left with 64 MiB.
+ * Keep the buffers below the top of DRAM.
+ */
+&qdma0_buf {
+	alloc-ranges = <0x90000000 0x0e000000>;
+};
+
+&qdma1_buf {
+	alloc-ranges = <0x90000000 0x0e000000>;
+};

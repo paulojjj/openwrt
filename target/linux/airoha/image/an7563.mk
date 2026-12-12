@@ -50,3 +50,20 @@ define Device/tplink_xx530v-v2
 
 endef
 TARGET_DEVICES += tplink_xx530v-v2
+
+# Xiaomi BE5000 on the stock Xiaomi bootloader: initramfs loaded from the
+# U-Boot prompt ("tftpboot 0x86000000 <initramfs>; bootm 0x86000000").
+# No flash image yet.
+define Device/xiaomi_be5000
+  DEVICE_VENDOR := Xiaomi
+  DEVICE_MODEL := BE5000
+  DEVICE_DTS := an7563-xiaomi-be5000
+  DEVICE_PACKAGES := kmod-mt7996e kmod-mt7992-23-firmware wpad-basic-mbedtls
+  KERNEL_LOADADDR := 0x80088000
+  KERNEL := kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL_INITRAMFS := kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
+  IMAGES :=
+endef
+TARGET_DEVICES += xiaomi_be5000
