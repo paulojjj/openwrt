@@ -1,0 +1,96 @@
+#!/bin/sh
+# Dual-boot flags of the stock Xiaomi U-Boot (miwifi), kept in u-boot-env.
+#
+# On every boot the U-Boot picks the slot from flag_last_success (0 = tclinux,
+# stock; 1 = tclinux_slave, OpenWrt), stores it in flag_boot_rootfs and
+# increments flag_try_sys<slot+1>_failed; after more than 5 unconfirmed boots
+# it falls back to the other slot. "confirm" does what the stock
+# /etc/init.d/boot_check does once the system is up: clear the counters and
+# make the running slot the default.
+#
+#   xiaomi-bootslot status   show the flags
+#   xiaomi-bootslot confirm  mark this boot (slot 2) as good
+#   xiaomi-bootslot stock    boot the stock firmware (slot 1) from now on
+
+. /lib/functions.sh
+
+FLAGS="flag_boot_rootfs flag_last_success flag_ota_reboot flag_boot_success flag_try_sys1_failed flag_try_sys2_failed"
+
+die() { echo "xiaomi-bootslot: $*" >&2; logger -t xiaomi-bootslot "$*"; exit 1; }
+
+[ "$(board_name)" = "xiaomi,be5000" ] || die "unsupported board"
+
+# Never let fw_setenv fall back to its built-in default environment: that
+# would replace the stock env (MACs, uart_en, bootcmd...). Require a valid
+# CRC and the stock bootcmd before any write.
+check_env() {
+	local out
+	out="$(fw_printenv bootcmd 2>&1)" || die "cannot read u-boot-env"
+	case "$out" in
+	*"Bad CRC"*) die "u-boot-env has a bad CRC, not touching it" ;;
+	"bootcmd=flash imgread 2048;bootm") ;;
+	*) die "unexpected u-boot-env (bootcmd), not touching it" ;;
+	esac
+}
+
+get() { fw_printenv -n "$1" 2>/dev/null; }
+
+# $1: script for fw_setenv -s ("name value" per line)
+commit() {
+	local script="$1" name val
+
+	[ -s "$script" ] || return 0
+	fw_setenv -s "$script" || die "fw_setenv failed"
+	while read -r name val; do
+		[ "$(get "$name")" = "$val" ] || die "$name did not stick"
+	done < "$script"
+	logger -t xiaomi-bootslot "updated: $(tr '\n' ' ' < "$script")"
+}
+
+status() {
+	local f
+	for f in $FLAGS; do echo "$f=$(get "$f")"; done
+}
+
+confirm() {
+	local s=/tmp/xiaomi-bootslot.$$ boot
+
+	check_env
+	boot="$(get flag_boot_rootfs)"
+	# Only confirm the OpenWrt slot; anything else is left alone.
+	[ "$boot" = "1" ] || die "flag_boot_rootfs=$boot, expected 1 (tclinux_slave)"
+
+	: > "$s"
+	[ "$(get flag_ota_reboot)" = "0" ] || echo "flag_ota_reboot 0" >> "$s"
+	[ "$(get flag_boot_success)" = "1" ] || echo "flag_boot_success 1" >> "$s"
+	[ "$(get flag_try_sys1_failed)" = "0" ] || echo "flag_try_sys1_failed 0" >> "$s"
+	[ "$(get flag_try_sys2_failed)" = "0" ] || echo "flag_try_sys2_failed 0" >> "$s"
+	[ "$(get flag_last_success)" = "1" ] || echo "flag_last_success 1" >> "$s"
+	commit "$s"
+	rm -f "$s"
+}
+
+stock() {
+	local s=/tmp/xiaomi-bootslot.$$
+
+	check_env
+	# Slot 1 holds the untouched stock firmware; its own boot_check takes
+	# over from there.
+	cat > "$s" <<-EOT
+	flag_ota_reboot 0
+	flag_boot_success 1
+	flag_try_sys1_failed 0
+	flag_try_sys2_failed 0
+	flag_last_success 0
+	EOT
+	commit "$s"
+	rm -f "$s"
+	echo "Next boot: stock firmware (tclinux). Run 'reboot' to switch."
+}
+
+case "$1" in
+status) status ;;
+confirm) confirm ;;
+stock) stock ;;
+*) echo "usage: $0 status|confirm|stock" >&2; exit 1 ;;
+esac

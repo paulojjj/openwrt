@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+# Confirm a successful boot of the OpenWrt slot to the stock Xiaomi U-Boot,
+# like the stock /etc/init.d/boot_check (also START=99). Without it the
+# U-Boot falls back to the stock firmware after a few boots.
+
+START=99
+
+boot() {
+	[ "$(board_name)" = "xiaomi,be5000" ] || return 0
+	# Only when running from the flash: an initramfs loaded from the U-Boot
+	# prompt says nothing about what is in the slot.
+	grep -q '^overlayfs:/overlay / ' /proc/mounts || return 0
+	/usr/sbin/xiaomi-bootslot confirm
+}

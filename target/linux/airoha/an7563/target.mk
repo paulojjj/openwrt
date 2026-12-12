@@ -3,6 +3,7 @@ SUBTARGET:=an7563
 BOARDNAME:=AN7563
 CPU_TYPE:=cortex-a7
 KERNELNAME:=Image dtbs
+FEATURES+=pwm
 
 define Target/Description
 	Build firmware images for Airoha an7563 (ARMv8 Cortex-A53 running
