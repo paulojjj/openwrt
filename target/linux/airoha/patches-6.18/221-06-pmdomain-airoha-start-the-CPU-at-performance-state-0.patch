@@ -1,0 +1,41 @@
+From: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+Subject: [PATCH] pmdomain: airoha: start the CPU at performance state 0
+
+genpd and the devices attached to it start at performance state 0, and
+genpd_set_performance_state() returns early when a device asks for the
+state it already holds. The firmware, however, leaves the CPU at its
+boot clock (1000 MHz on the AN7563 Xiaomi BE5000, the highest OPP).
+
+With the performance governor cpufreq never changes the OPP after boot,
+so the domain stays at state 0 while the CPU runs at 1000 MHz, and a
+later request for the lowest OPP (opp-suspend on reboot, or the first
+step down of ondemand) is dropped without reaching the firmware.
+
+Program state 0 when the domain is registered so that the hardware
+matches genpd; cpufreq then moves to the OPP it selects.
+
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+ drivers/pmdomain/mediatek/airoha-cpu-pmdomain.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/drivers/pmdomain/mediatek/airoha-cpu-pmdomain.c
++++ b/drivers/pmdomain/mediatek/airoha-cpu-pmdomain.c
+@@ -164,6 +164,17 @@
+ 	pd->flags = GENPD_FLAG_ALWAYS_ON;
+ 	pd->set_performance_state = airoha_cpu_pmdomain_set_performance_state;
+ 
++	/*
++	 * genpd and its consumers start at performance state 0 and skip a
++	 * request for the state they believe is current, while the firmware
++	 * leaves the CPU at its boot clock.  Move the CPU to state 0 so that
++	 * both agree; cpufreq then selects the OPP it wants.
++	 */
++	ret = airoha_cpu_pmdomain_set_performance_state(pd, 0);
++	if (ret)
++		dev_warn(dev, "failed to set the initial performance state: %d\n",
++			 ret);
++
+ 	ret = pm_genpd_init(pd, NULL, false);
+ 	if (ret)
+ 		return ret;
