@@ -1,0 +1,203 @@
+From: Iscle <albertiscle9@gmail.com>
+Subject: [PATCH] net: pcs: airoha: add support for the AN7563 PON SerDes
+
+On the AN7563 the PON SerDes can run as a fixed-rate 2500base-x
+Ethernet port (e.g. to an external 2.5G PHY). The HSGMII digital blocks
+sit at the same offsets as on the AN7583; what is specific is the analog
+bring-up (enable the HSGMII clocks and resets, select the 2.5G
+oversampling and latch the LCPLL frequency before enabling the automatic
+analog initialization) and that the HSGMII PCS must not use the 10-bit
+TBI mode: with it set the SerDes never gets in sync and an EN8811H on
+the other side keeps its copper link down.
+
+Signed-off-by: Iscle <albertiscle9@gmail.com>
+[adapted to main: the stand-alone pcs-an7563.c driver becomes an
+ "airoha,an7563-pcs-pon" variant of pcs-airoha that provides the analog
+ bring-up and keeps TBI 10-bit mode off (hsgmii_no_tbi_10b); SCU
+ selection, XFI MAC, rate adaptation and link handling are the common
+ code's]
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+--- a/drivers/net/pcs/airoha/Kconfig
++++ b/drivers/net/pcs/airoha/Kconfig
+@@ -4,6 +4,13 @@ config PCS_AIROHA
+ 	tristate
+ 	select FWNODE_PCS
+ 
++config PCS_AIROHA_AN7563
++	tristate "Airoha AN7563 PCS driver"
++	select PCS_AIROHA
++	help
++	  This module provides helper to phylink for managing the Airoha
++	  AN7563 PCS for the PON SERDES used as a 2500base-x Ethernet port.
++
+ config PCS_AIROHA_AN7581
+ 	tristate "Airoha AN7581 PCS driver"
+ 	select PCS_AIROHA
+--- a/drivers/net/pcs/airoha/Makefile
++++ b/drivers/net/pcs/airoha/Makefile
+@@ -2,6 +2,9 @@
+ 
+ obj-y				:= pcs-airoha.o
+ pcs-airoha-objs			:= pcs-airoha-common.o
++ifdef CONFIG_PCS_AIROHA_AN7563
++pcs-airoha-objs			+= pcs-an7563.o
++endif
+ ifdef CONFIG_PCS_AIROHA_AN7581
+ pcs-airoha-objs			+= pcs-an7581.o
+ endif
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -208,13 +208,14 @@ static void airoha_pcs_init_usxgmii(stru
+ static void airoha_pcs_init_hsgmii(struct airoha_pcs_priv *priv, int index)
+ {
+ 	struct airoha_pcs_maps *maps = &priv->maps[index];
++	bool tbi_10b = !priv->phy && !priv->data->hsgmii_no_tbi_10b;
+ 
+ 	regmap_clear_bits(maps->multi_sgmii, AIROHA_PCS_MULTI_SGMII_MSG_RX_CTRL_0,
+ 			  AIROHA_PCS_HSGMII_XFI_SEL);
+ 
+ 	regmap_update_bits(maps->hsgmii_pcs, AIROHA_PCS_HSGMII_PCS_CTROL_1,
+ 			   AIROHA_PCS_TBI_10B_MODE,
+-			   priv->phy ? 0 : AIROHA_PCS_TBI_10B_MODE);
++			   tbi_10b ? AIROHA_PCS_TBI_10B_MODE : 0);
+ }
+ 
+ static void airoha_pcs_init_sgmii(struct airoha_pcs_priv *priv, int index)
+@@ -1374,6 +1375,14 @@ static int airoha_pcs_probe(struct platf
+ 	return 0;
+ }
+ 
++static const struct airoha_pcs_match_data an7563_pcs_pon = {
++	.num_port = 1,
++	.port_type = AIROHA_PCS_PON,
++	.no_usxgmii = true,
++	.hsgmii_no_tbi_10b = true,
++	.bringup = an7563_pcs_bringup,
++};
++
+ static const struct airoha_pcs_match_data an7581_pcs_eth = {
+ 	.num_port = 1,
+ 	.port_type = AIROHA_PCS_ETH,
+@@ -1445,6 +1454,7 @@ static const struct airoha_pcs_match_dat
+ };
+ 
+ static const struct of_device_id airoha_pcs_of_table[] = {
++	{ .compatible = "airoha,an7563-pcs-pon", .data = &an7563_pcs_pon },
+ 	{ .compatible = "airoha,an7581-pcs-eth", .data = &an7581_pcs_eth },
+ 	{ .compatible = "airoha,an7581-pcs-pon", .data = &an7581_pcs_pon },
+ 	{ .compatible = "airoha,an7581-pcs-pcie", .data = &an7581_pcs_pcie },
+--- a/drivers/net/pcs/airoha/pcs-airoha.h
++++ b/drivers/net/pcs/airoha/pcs-airoha.h
+@@ -1679,6 +1679,8 @@ struct airoha_pcs_match_data {
+ 	bool usxgmii_xfi_mode_sel;
+ 	/* SerDes without a USXGMII block: SGMII/1000base-x/2500base-x only */
+ 	bool no_usxgmii;
++	/* HSGMII PCS talks to the PMA without the 10-bit TBI mode */
++	bool hsgmii_no_tbi_10b;
+ 
+ 	int (*alloc_regmap_fields)(struct airoha_pcs_priv *priv);
+ 	int (*bringup)(struct airoha_pcs_priv *priv,
+@@ -1734,6 +1736,17 @@ static inline int an7581_pcs_rxlock_work
+ }
+ #endif
+ 
++#ifdef CONFIG_PCS_AIROHA_AN7563
++int an7563_pcs_bringup(struct airoha_pcs_priv *priv,
++		       int index, phy_interface_t interface);
++#else
++static inline int an7563_pcs_bringup(struct airoha_pcs_priv *priv,
++				     int index, phy_interface_t interface)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++
+ #ifdef CONFIG_PCS_AIROHA_AN7583
+ int an7583_pcs_common_phya_bringup(struct airoha_pcs_priv *priv,
+ 				   int index, phy_interface_t interface);
+--- a/drivers/net/pcs/airoha/pcs-an7563.c
++++ b/drivers/net/pcs/airoha/pcs-an7563.c
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * AN7563 PON SerDes analog bring-up for 2500base-x Ethernet.
++ */
++
++#include <linux/delay.h>
++#include <linux/phylink.h>
++#include <linux/regmap.h>
++
++#include "pcs-airoha.h"
++
++/*
++ * Masked PHYA settings, applied in order, keeping the other reset and
++ * calibration bits. They enable the HSGMII clocks and resets, select the
++ * 2.5G oversampling, then latch the LCPLL frequency before enabling the
++ * automatic analog initialization. Offsets are relative to the pcs_ana
++ * (0x1faf3000) or pcs_pma (0x1faf4000) region.
++ */
++static const struct an7563_pcs_phya_setting {
++	bool pma;
++	u16 reg;
++	u32 mask;
++	u32 val;
++} an7563_pcs_phya_2500basex[] = {
++	{ true,  0x500, 0x00001000, 0x00000000 },
++	{ true,  0x330, 0x0000001f, 0x0000001e },
++	{ true,  0x338, 0x0000001f, 0x0000001e },
++	{ true,  0x328, 0x0000001f, 0x0000001e },
++	{ true,  0x324, 0x00f0001f, 0x00f00010 },
++	{ false, 0x024, 0x00001000, 0x00000000 },
++	{ false, 0x018, 0x000000ff, 0x00000000 },
++	{ false, 0x010, 0x000ff000, 0x00010000 },
++	{ true,  0x600, 0x07f00000, 0x07900000 },
++	{ true,  0x64c, 0x0000000f, 0x00000003 },
++	{ true,  0x604, 0x00000030, 0x00000010 },
++	{ true,  0x610, 0x000001ff, 0x0000003e },
++	{ true,  0x228, 0x00000100, 0x00000000 },
++	{ true,  0x364, 0x00000c00, 0x00000000 },
++	{ true,  0x36c, 0x0fff0fff, 0x06180618 },
++	{ false, 0x024, 0x00001000, 0x00000000 },
++	{ true,  0x300, 0x370003f0, 0x240003c0 },
++	{ true,  0x310, 0x0000003f, 0x0000003f },
++	{ true,  0x608, 0x02000000, 0x02000000 },
++	{ true,  0x530, 0xffff0000, 0x00380000 },
++	{ false, 0x024, 0x08000000, 0x00000000 },
++	{ false, 0x008, 0x00400000, 0x00400000 },
++	{ true,  0x320, 0x00000013, 0x00000011 },
++	{ true,  0x314, 0x00000001, 0x00000001 },
++	{ true,  0x600, 0x00003000, 0x00000000 },
++	{ true,  0x130, 0x7fffffff, 0x7d000000 },
++	{ true,  0x13c, 0x01000000, 0x00000000 },
++	{ true,  0x134, 0x00000100, 0x00000100 },
++	{ true,  0x13c, 0x01000000, 0x01000000 },
++	{ false, 0x014, 0x01000000, 0x01000000 },
++	{ true,  0x200, 0x00000001, 0x00000001 },
++};
++
++int an7563_pcs_bringup(struct airoha_pcs_priv *priv, int index,
++		       phy_interface_t interface)
++{
++	unsigned int i, val;
++
++	if (interface != PHY_INTERFACE_MODE_2500BASEX)
++		return -EOPNOTSUPP;
++
++	for (i = 0; i < ARRAY_SIZE(an7563_pcs_phya_2500basex); i++) {
++		const struct an7563_pcs_phya_setting *s;
++		struct regmap *map;
++
++		s = &an7563_pcs_phya_2500basex[i];
++		map = s->pma ? priv->pcs_pma[0] : priv->pcs_ana;
++
++		/* Always write (some bits are edge triggered), then read
++		 * back so the write has landed before the delay starts.
++		 */
++		regmap_write_bits(map, s->reg, s->mask, s->val);
++		regmap_read(map, s->reg, &val);
++		udelay(10);
++	}
++
++	return 0;
++}
