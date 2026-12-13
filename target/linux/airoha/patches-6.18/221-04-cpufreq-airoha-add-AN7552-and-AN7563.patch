@@ -1,0 +1,42 @@
+From: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+Subject: [PATCH] cpufreq: airoha: add AN7552 and AN7563
+
+The AN7552/AN7563 cpufreq node is a performance domain like on EN7581
+and AN7583, but the machine compatibles were only added to the power
+domain driver. airoha-cpufreq did not probe, and cpufreq-dt-platdev
+created a plain cpufreq-dt device without attaching the CPUs to the
+"perf" domain: every OPP change was accepted but never reached the
+firmware, and the CPU stayed at its boot clock (1000 MHz on the Xiaomi
+BE5000; cpuinfo_cur_freq, read from the firmware, never changed).
+
+Let airoha-cpufreq handle these SoCs and keep cpufreq-dt-platdev away
+from them, as for the other Airoha SoCs.
+
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+ drivers/cpufreq/airoha-cpufreq.c     | 2 ++
+ drivers/cpufreq/cpufreq-dt-platdev.c | 2 ++
+ 2 files changed, 4 insertions(+)
+
+--- a/drivers/cpufreq/airoha-cpufreq.c
++++ b/drivers/cpufreq/airoha-cpufreq.c
+@@ -108,6 +108,8 @@
+ };
+ 
+ static const struct of_device_id airoha_cpufreq_match_list[] __initconst = {
++	{ .compatible = "airoha,an7552" },
++	{ .compatible = "airoha,an7563" },
+ 	{ .compatible = "airoha,an7583" },
+ 	{ .compatible = "airoha,en7581" },
+ 	{},
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -104,6 +104,8 @@
+  * platforms using "operating-points-v2" property.
+  */
+ static const struct of_device_id blocklist[] __initconst = {
++	{ .compatible = "airoha,an7552", },
++	{ .compatible = "airoha,an7563", },
+ 	{ .compatible = "airoha,an7583", },
+ 	{ .compatible = "airoha,en7581", },
+ 
