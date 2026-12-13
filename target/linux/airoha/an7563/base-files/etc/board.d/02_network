@@ -10,7 +10,7 @@ tplink,xx530v-v2)
 	ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
 	;;
 xiaomi,be5000)
-	ucidef_set_interface_lan "lan1 lan2 lan3"
+	ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
 	;;
 esac
 

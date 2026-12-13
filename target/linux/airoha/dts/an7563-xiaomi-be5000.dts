@@ -240,6 +240,30 @@
 	};
 };
 
+/* WAN: GDM2 over the PON SerDes at 2500base-x to an EN8811H PHY */
+&pon_pcs {
+	status = "okay";
+};
+
+&gdm2 {
+	phy-mode = "2500base-x";
+	pcs-handle = <&pon_pcs>;
+	phy-handle = <&phy_wan>;
+	openwrt,netdev-name = "wan";
+	status = "okay";
+};
+
+&mdio {
+	/* EN8811H 2.5G PHY of the WAN port, on the switch MDIO bus */
+	phy_wan: ethernet-phy@f {
+		compatible = "ethernet-phy-id03a2.a411";
+		reg = <15>;
+		reset-gpios = <&an7563_pinctrl 13 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <1000000>;
+		reset-deassert-us = <100000>;
+	};
+};
+
 &switch {
 	ports {
 		/* The numbers on the case run against the switch ports: "1" is port 3 */

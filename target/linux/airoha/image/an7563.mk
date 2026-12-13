@@ -75,7 +75,7 @@ define Device/xiaomi_be5000
   DEVICE_MODEL := BE5000
   DEVICE_DTS := an7563-xiaomi-be5000
   DEVICE_PACKAGES := kmod-mt7996e kmod-mt7992-23-firmware wpad-basic-mbedtls \
-	kmod-pwm-airoha kmod-leds-pwm uboot-envtools
+	kmod-pwm-airoha kmod-leds-pwm kmod-phy-airoha-en8811h uboot-envtools
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048
