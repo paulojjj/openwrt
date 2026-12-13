@@ -1,0 +1,59 @@
+From: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+Subject: [PATCH] net: pcs: airoha: allow a SerDes without a USXGMII block
+
+The PON SerDes of the AN7563 (vendor name AN7552) only does SGMII,
+1000base-x and 2500base-x: the vendor driver has no USXGMII block for it,
+so there is no "usxgmii" register region to describe.
+
+Add a no_usxgmii flag to the match data. When set, the "usxgmii" region
+is not mapped and USXGMII/10GBASE-R are not advertised, so the only
+paths that touch that region are never reached.
+
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+--- a/drivers/net/pcs/airoha/pcs-airoha-common.c
++++ b/drivers/net/pcs/airoha/pcs-airoha-common.c
+@@ -1031,9 +1031,12 @@ static int airoha_pcs_alloc_maps(struct
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = airoha_pcs_init_named_regmap(pdev, "usxgmii", &maps->usxgmii_pcs);
+-	if (ret)
+-		return ret;
++	if (!priv->data->no_usxgmii) {
++		ret = airoha_pcs_init_named_regmap(pdev, "usxgmii",
++						   &maps->usxgmii_pcs);
++		if (ret)
++			return ret;
++	}
+ 
+ 	ret = airoha_pcs_init_named_regmap(pdev, "pcs_pma", &priv->pcs_pma[0]);
+ 	if (ret)
+@@ -1343,10 +1346,12 @@ static int airoha_pcs_probe(struct platf
+ 		case AIROHA_PCS_ETH:
+ 		case AIROHA_PCS_PON:
+ 		case AIROHA_PCS_PCIE:
+-			__set_bit(PHY_INTERFACE_MODE_10GBASER,
+-				  port->pcs.supported_interfaces);
+-			__set_bit(PHY_INTERFACE_MODE_USXGMII,
+-				  port->pcs.supported_interfaces);
++			if (!data->no_usxgmii) {
++				__set_bit(PHY_INTERFACE_MODE_10GBASER,
++					  port->pcs.supported_interfaces);
++				__set_bit(PHY_INTERFACE_MODE_USXGMII,
++					  port->pcs.supported_interfaces);
++			}
+ 			fallthrough;
+ 		case AIROHA_PCS_USB:
+ 			__set_bit(PHY_INTERFACE_MODE_SGMII,
+--- a/drivers/net/pcs/airoha/pcs-airoha.h
++++ b/drivers/net/pcs/airoha/pcs-airoha.h
+@@ -1677,6 +1677,8 @@ struct airoha_pcs_match_data {
+ 	bool usxgmii_ber_time_fixup;
+ 	bool usxgmii_rx_gb_out_vld_tweak;
+ 	bool usxgmii_xfi_mode_sel;
++	/* SerDes without a USXGMII block: SGMII/1000base-x/2500base-x only */
++	bool no_usxgmii;
+ 
+ 	int (*alloc_regmap_fields)(struct airoha_pcs_priv *priv);
+ 	int (*bringup)(struct airoha_pcs_priv *priv,
