@@ -433,14 +433,13 @@
 		 * 0x1fa84000/0x685); HSGMII AE MAC 0x1fa08000 (ecnt_xsi.c:55).
 		 * Names are the ones airoha_pcs_alloc_maps() looks up.
 		 *
-		 * pcs-airoha-common.c also requires a "usxgmii" region.  The
-		 * vendor AN7552 tree has no USXGMII block for the PON SerDes
-		 * (air_xpon_xsgmii.c: "USXGMII Not supported"), so there is
-		 * nothing verified to put here and the node cannot probe with
-		 * the AN7583 driver data until an AN7552 PCS variant exists.
+		 * The vendor AN7552 tree has no USXGMII block for the PON
+		 * SerDes (air_xpon_xsgmii.c: "USXGMII Not supported"), so the
+		 * AN7563 variant of pcs-airoha needs no "usxgmii" region and
+		 * only offers SGMII/1000base-x/2500base-x.
 		 */
 		pon_pcs: pcs@1fa08000 {
-			compatible = "airoha,an7583-pcs-pon";
+			compatible = "airoha,an7563-pcs-pon";
 			reg = <0x1fa08000 0x300>,
 			      <0x1fa80000 0x64>,
 			      <0x1fa80a00 0x168>,
