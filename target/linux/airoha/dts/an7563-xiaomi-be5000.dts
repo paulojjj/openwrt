@@ -201,7 +201,27 @@
 		partition@0 { label = "bootloader"; reg = <0x0 0x80000>; read-only; };
 		/* only the first erase block, with the env, is in the write window */
 		partition@80000 { label = "u-boot-env"; reg = <0x80000 0x80000>; };
-		partition@100000 { label = "bdata"; reg = <0x100000 0x80000>; read-only; };
+		partition@100000 {
+			label = "bdata";
+			reg = <0x100000 0x80000>;
+			read-only;
+
+			/* factory data (MACs, serial) in U-Boot env format */
+			nvmem-layout {
+				compatible = "u-boot,env";
+				env-size = <0x10000>;
+
+				macaddr_lan: ethaddr {
+					compatible = "mac-base";
+					#nvmem-cell-cells = <1>;
+				};
+
+				macaddr_wan: ethaddr_wan {
+					compatible = "mac-base";
+					#nvmem-cell-cells = <1>;
+				};
+			};
+		};
 
 		partition@180000 {
 			label = "Factory";
@@ -245,7 +265,14 @@
 	status = "okay";
 };
 
+&gdm1 {
+	nvmem-cells = <&macaddr_lan 0>;
+	nvmem-cell-names = "mac-address";
+};
+
 &gdm2 {
+	nvmem-cells = <&macaddr_wan 0>;
+	nvmem-cell-names = "mac-address";
 	phy-mode = "2500base-x";
 	pcs-handle = <&pon_pcs>;
 	phy-handle = <&phy_wan>;
