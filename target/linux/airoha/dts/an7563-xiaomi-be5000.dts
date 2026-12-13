@@ -84,6 +84,49 @@
 	};
 };
 
+/*
+ * A warm reset (PSCI SYSTEM_RESET) does not restore the CPU clock, and the
+ * Xiaomi BL2 switches the CPU mux/ARMPLL before its DRAM init: starting from
+ * 750 MHz or 1000 MHz it sometimes hangs after "HWCONF" until a power cycle
+ * (measured with resets from a fixed OPP: 750 MHz 8 in 15, 1000 MHz 1 in 14;
+ * with the CPU at 500 MHz none).  cpufreq_suspend() at the start of
+ * device_shutdown() moves the CPUs to the opp-suspend OPP on every orderly
+ * reboot, so add the 500..700 MHz OPPs and suspend at 500 MHz.  Large jumps
+ * to these OPPs need the MCU divider handoff in the cpufreq power domain
+ * driver, enabled by the divider register below.
+ */
+&cpufreq {
+	reg = <0x1efbe7c0 0x4>;
+};
+
+&cpu_opp_table {
+	opp-500000000 {
+		opp-hz = /bits/ 64 <500000000>;
+		required-opps = <&smcc_opp0>;
+		opp-suspend;
+	};
+
+	opp-550000000 {
+		opp-hz = /bits/ 64 <550000000>;
+		required-opps = <&smcc_opp1>;
+	};
+
+	opp-600000000 {
+		opp-hz = /bits/ 64 <600000000>;
+		required-opps = <&smcc_opp2>;
+	};
+
+	opp-650000000 {
+		opp-hz = /bits/ 64 <650000000>;
+		required-opps = <&smcc_opp3>;
+	};
+
+	opp-700000000 {
+		opp-hz = /bits/ 64 <700000000>;
+		required-opps = <&smcc_opp4>;
+	};
+};
+
 &an7563_pinctrl {
 	status_led_pins: status-led-pins {
 		mux {
