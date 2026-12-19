@@ -1,0 +1,90 @@
+From: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+Subject: [PATCH] pmdomain: airoha: drop the AN7563 CPU clock before a restart
+
+A warm reset (PSCI SYSTEM_RESET) keeps the CPU clock, and the AN7563 BL2
+reprograms the CPU mux/ARMPLL before DRAM init. Starting from 750 MHz it
+hangs there in about two thirds of the resets, until a power cycle. An
+orderly reboot already moves to the opp-suspend OPP in device_shutdown(),
+but a panic, sysrq-b or a watchdog-driven emergency_restart() does not.
+
+Register a restart handler, ahead of the PSCI one, that moves the CPU to
+the lowest OPP through the divider handoff before the reset. Interrupts are
+off and the other CPUs are stopped by machine_restart() at that point.
+
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+--- a/drivers/pmdomain/mediatek/airoha-cpu-pmdomain.c
++++ b/drivers/pmdomain/mediatek/airoha-cpu-pmdomain.c
+@@ -9,6 +9,7 @@
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
++#include <linux/reboot.h>
+ #include <linux/slab.h>
+ 
+ #define AIROHA_SIP_AVS_HANDLE			0x82000301
+@@ -27,6 +28,7 @@
+ 	struct clk_hw hw;
+ 	struct generic_pm_domain pd;
+ 	void __iomem *cpu_div;
++	struct notifier_block restart_nb;
+ };
+ 
+ static int airoha_cpu_pmdomain_clk_determine_rate(struct clk_hw *hw,
+@@ -122,6 +124,31 @@
+ 	return res.a0 & BIT(0) ? -EINVAL : 0;
+ }
+ 
++/*
++ * A warm reset (PSCI SYSTEM_RESET) keeps the CPU clock, and the AN7563 BL2
++ * reprograms the CPU mux/ARMPLL before DRAM init: starting from 750 MHz it
++ * often hangs there until a power cycle. An orderly reboot already moves to
++ * the opp-suspend OPP in device_shutdown(), but a panic, sysrq-b or a
++ * watchdog-driven emergency_restart() skips that. Drop the CPU to the lowest
++ * OPP right before the PSCI reset: machine_restart() has already disabled
++ * interrupts and stopped the other CPUs, so stop_machine() is not needed.
++ */
++static int an7563_cpu_restart_notify(struct notifier_block *nb,
++				     unsigned long action, void *data)
++{
++	struct airoha_cpu_pmdomain_priv *priv =
++		container_of(nb, struct airoha_cpu_pmdomain_priv, restart_nb);
++	struct an7563_cpu_transition transition = { priv, 0 };
++	struct arm_smccc_res res;
++
++	arm_smccc_smc(AIROHA_SIP_AVS_HANDLE, AIROHA_AVS_OP_GET_FREQ,
++		      0, 0, 0, 0, 0, 0, &res);
++	if (res.a0 > 500)
++		an7563_cpu_set_rate(&transition);
++
++	return NOTIFY_DONE;
++}
++
+ static int airoha_cpu_pmdomain_probe(struct platform_device *pdev)
+ {
+ 	struct airoha_cpu_pmdomain_priv *priv;
+@@ -172,6 +199,15 @@
+ 
+ 	platform_set_drvdata(pdev, priv);
+ 
++	if (priv->cpu_div) {
++		/* Before the PSCI handler (priority 129) */
++		priv->restart_nb.notifier_call = an7563_cpu_restart_notify;
++		priv->restart_nb.priority = 192;
++		ret = register_restart_handler(&priv->restart_nb);
++		if (ret)
++			dev_warn(dev, "no restart handler: %d\n", ret);
++	}
++
+ 	return 0;
+ 
+ err_add_provider:
+@@ -184,6 +220,8 @@
+ {
+ 	struct airoha_cpu_pmdomain_priv *priv = platform_get_drvdata(pdev);
+ 
++	if (priv->restart_nb.notifier_call)
++		unregister_restart_handler(&priv->restart_nb);
+ 	of_genpd_del_provider(pdev->dev.of_node);
+ 	pm_genpd_remove(&priv->pd);
+ }

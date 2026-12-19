@@ -1,0 +1,102 @@
+From: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+Subject: [PATCH] watchdog: airoha: reset before the bite while the kernel runs
+
+The hardware bite is a warm reset at the current CPU clock, which can hang
+the AN7563 BL2 (10 of 15 bites from 750 MHz on a Xiaomi BE5000). While the
+kernel still runs, for example when userspace stops pinging, reset two
+seconds before the bite through emergency_restart(), so the restart
+handlers can drop the CPU clock first. A kernel that no longer runs still
+ends in the hardware bite, as before.
+
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
+---
+--- a/drivers/watchdog/airoha_wdt.c
++++ b/drivers/watchdog/airoha_wdt.c
+@@ -21,6 +21,8 @@
+ #include <linux/platform_device.h>
+ #include <linux/watchdog.h>
+ #include <linux/reboot.h>
++#include <linux/hrtimer.h>
++#include <linux/ktime.h>
+ 
+ /* Base address of timer and watchdog registers */
+ #define TIMER_CTRL			0x0
+@@ -39,8 +41,17 @@
+ 	struct watchdog_device wdog_dev;
+ 	unsigned int wdt_freq;
+ 	void __iomem *base;
++	struct hrtimer prebite;
+ };
+ 
++/*
++ * The hardware bite is a warm reset at the current CPU clock, which can hang
++ * the AN7563 BL2. While the kernel still runs, reset a little before the
++ * bite through emergency_restart(), so the restart handlers (which drop the
++ * CPU clock first) get to run.
++ */
++#define WDT_PREBITE_MARGIN_S		2
++
+ #define WDT_HEARTBEAT			24
+ static int heartbeat = WDT_HEARTBEAT;
+ module_param(heartbeat, int, 0);
+@@ -52,6 +63,26 @@
+ MODULE_PARM_DESC(nowayout, "Watchdog cannot be stopped once started (default="
+ 		 __MODULE_STRING(WATCHDOG_NOWAYOUT) ")");
+ 
++static void airoha_wdt_arm_prebite(struct airoha_wdt_desc *airoha_wdt)
++{
++	unsigned int timeout = airoha_wdt->wdog_dev.timeout;
++
++	if (timeout <= WDT_PREBITE_MARGIN_S)
++		return;
++	hrtimer_start(&airoha_wdt->prebite,
++		      ktime_set(timeout - WDT_PREBITE_MARGIN_S, 0),
++		      HRTIMER_MODE_REL);
++}
++
++static enum hrtimer_restart airoha_wdt_prebite_fn(struct hrtimer *t)
++{
++	pr_emerg("airoha-wdt: no ping for %u s, resetting before the hardware bite\n",
++		 container_of(t, struct airoha_wdt_desc, prebite)->wdog_dev.timeout -
++		 WDT_PREBITE_MARGIN_S);
++	emergency_restart();
++	return HRTIMER_NORESTART;
++}
++
+ static int airoha_wdt_start(struct watchdog_device *wdog_dev)
+ {
+ 	struct airoha_wdt_desc *airoha_wdt = watchdog_get_drvdata(wdog_dev);
+@@ -62,6 +93,7 @@
+ 	writel(val, airoha_wdt->base + TIMER_CTRL);
+ 	val = wdog_dev->timeout * airoha_wdt->wdt_freq;
+ 	writel(val, airoha_wdt->base + WDT_TIMER_LOAD_VALUE);
++	airoha_wdt_arm_prebite(airoha_wdt);
+ 
+ 	return 0;
+ }
+@@ -71,6 +103,7 @@
+ 	struct airoha_wdt_desc *airoha_wdt = watchdog_get_drvdata(wdog_dev);
+ 	u32 val;
+ 
++	hrtimer_cancel(&airoha_wdt->prebite);
+ 	val = readl(airoha_wdt->base + TIMER_CTRL);
+ 	val &= (~WDT_ENABLE & ~WDT_TIMER_ENABLE);
+ 	writel(val, airoha_wdt->base + TIMER_CTRL);
+@@ -90,6 +123,7 @@
+ 	val = readl(airoha_wdt->base + WDT_RELOAD);
+ 	val |= WDT_RLD;
+ 	writel(val, airoha_wdt->base + WDT_RELOAD);
++	airoha_wdt_arm_prebite(airoha_wdt);
+ 
+ 	return 0;
+ }
+@@ -186,6 +220,9 @@
+ 	watchdog_set_nowayout(wdog_dev, nowayout);
+ 	watchdog_stop_on_unregister(wdog_dev);
+ 
++	hrtimer_setup(&airoha_wdt->prebite, airoha_wdt_prebite_fn,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++
+ 	/* Run from probe: the watchdog core pings it until userspace opens
+ 	 * it, so a hang during boot also ends in a reset.
+ 	 */
