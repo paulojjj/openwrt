@@ -71,6 +71,19 @@ xiaomi_be5000_do_upgrade() {
 	return 0
 }
 
+# First install (from an initramfs): always start from an empty UBI. The stock
+# overlay is a valid UBI inside our partition; nand.sh would attach it and keep
+# the stock "cfg" volume, which takes 28 MiB from rootfs_data.
+xiaomi_be5000_fullflash_format() {
+	local mtdnum
+
+	[ "$(rootfs_type)" = "tmpfs" ] || return 0
+	mtdnum="$(find_mtd_index ubi)"
+	[ -n "$mtdnum" ] || return 1
+	ubidetach -m "$mtdnum" 2>/dev/null
+	ubiformat "/dev/mtd$mtdnum" -y
+}
+
 # Full flash layout: OpenWrt boots from the first slot. When installing from an
 # initramfs the flags may still point to the second one, which is about to
 # become UBI data. Nothing has been written yet: give up if they cannot be set.
@@ -82,6 +95,7 @@ platform_pre_upgrade() {
 			reboot -f
 			exit 1
 		}
+		xiaomi_be5000_fullflash_format
 		;;
 	esac
 }
