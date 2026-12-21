@@ -44,6 +44,10 @@ Currently, hostapd_eid_rnr_iface_len() does not have this issue as it
 properly sends AP MLD state of the neighbor AP to hostapd_skip_rnr().
 
 Signed-off-by: Shwetha G K <kshwetha@qti.qualcomm.com>
+[adapted to the 2025-08-26 snapshot: its check of the reported BSS has
+ no ignore_broadcast_ssid exception for MLD updates yet, so the MLD
+ state is read from the reported BSS after that check]
+Signed-off-by: Paulo José Rolim Braga Filho <paulojjj@gmail.com>
 ---
  src/ap/ieee802_11.c | 8 ++++----
  1 file changed, 4 insertions(+), 4 deletions(-)
