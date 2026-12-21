@@ -9,8 +9,15 @@
 # make the running slot the default.
 #
 #   xiaomi-bootslot status   show the flags
+#   xiaomi-bootslot check    fail unless u-boot-env is the expected one
 #   xiaomi-bootslot confirm  mark this boot (slot 2) as good
 #   xiaomi-bootslot stock    boot the stock firmware (slot 1) from now on
+#
+# With the full flash layout OpenWrt itself is in slot 1 and slot 2 is only UBI
+# data:
+#
+#   xiaomi-bootslot confirm  mark this boot (slot 1) as good
+#   xiaomi-bootslot select   boot slot 1 from now on (run by sysupgrade)
 
 . /lib/functions.sh
 
@@ -18,7 +25,11 @@ FLAGS="flag_boot_rootfs flag_last_success flag_ota_reboot flag_boot_success flag
 
 die() { echo "xiaomi-bootslot: $*" >&2; logger -t xiaomi-bootslot "$*"; exit 1; }
 
-[ "$(board_name)" = "xiaomi,be5000-stock" ] || die "unsupported board"
+case "$(board_name)" in
+xiaomi,be5000-stock) SLOT=1 ;;
+xiaomi,be5000-fullflash) SLOT=0 ;;
+*) die "unsupported board" ;;
+esac
 
 # Never let fw_setenv fall back to its built-in default environment: that
 # would replace the stock env (MACs, uart_en, bootcmd...). Require a valid
@@ -58,12 +69,13 @@ confirm() {
 	check_env
 	boot="$(get flag_boot_rootfs)"
 	# Only confirm the OpenWrt slot; anything else is left alone.
-	[ "$boot" = "1" ] || die "flag_boot_rootfs=$boot, expected 1 (tclinux_slave)"
+	[ "$boot" = "$SLOT" ] || die "flag_boot_rootfs=$boot, expected $SLOT"
 	# Only confirm a system that can keep its settings: no overlay (the
 	# initramfs) or a read-only/RAM one (flash overlay that failed to mount)
 	# leaves the boot unconfirmed, so the stock U-Boot goes back to the stock
-	# firmware after its retry count.
-	awk '$2 == "/overlay" && ($3 == "ubifs" || $3 == "jffs2") &&
+	# firmware after its retry count. In the full flash layout there is
+	# nothing to go back to (slot 2 does not boot): always confirm.
+	[ "$SLOT" = "0" ] || awk '$2 == "/overlay" && ($3 == "ubifs" || $3 == "jffs2") &&
 	     $4 ~ /^rw(,|$)/ { ok = 1 } END { exit !ok }' /proc/mounts || \
 		die "no writable flash overlay, boot not confirmed"
 
@@ -72,17 +84,16 @@ confirm() {
 	[ "$(get flag_boot_success)" = "1" ] || echo "flag_boot_success 1" >> "$s"
 	[ "$(get flag_try_sys1_failed)" = "0" ] || echo "flag_try_sys1_failed 0" >> "$s"
 	[ "$(get flag_try_sys2_failed)" = "0" ] || echo "flag_try_sys2_failed 0" >> "$s"
-	[ "$(get flag_last_success)" = "1" ] || echo "flag_last_success 1" >> "$s"
+	[ "$(get flag_last_success)" = "$SLOT" ] || echo "flag_last_success $SLOT" >> "$s"
 	commit "$s"
 	rm -f "$s"
 }
 
-stock() {
+# Make slot 1 the default, with clean counters.
+select_slot1() {
 	local s=/tmp/xiaomi-bootslot.$$
 
 	check_env
-	# Slot 1 holds the untouched stock firmware; its own boot_check takes
-	# over from there.
 	cat > "$s" <<-EOT
 	flag_ota_reboot 0
 	flag_boot_success 1
@@ -92,12 +103,27 @@ stock() {
 	EOT
 	commit "$s"
 	rm -f "$s"
+}
+
+stock() {
+	[ "$SLOT" = "1" ] || \
+		die "no stock firmware in the flash, use the U-Boot recovery (reset button)"
+	# Slot 1 holds the untouched stock firmware; its own boot_check takes
+	# over from there.
+	select_slot1
 	echo "Next boot: stock firmware (tclinux). Run 'reboot' to switch."
+}
+
+select_openwrt() {
+	[ "$SLOT" = "0" ] || die "only for the full flash layout"
+	select_slot1
 }
 
 case "$1" in
 status) status ;;
 confirm) confirm ;;
 stock) stock ;;
-*) echo "usage: $0 status|confirm|stock" >&2; exit 1 ;;
+select) select_openwrt ;;
+check) check_env ;;
+*) echo "usage: $0 status|check|confirm|stock|select" >&2; exit 1 ;;
 esac

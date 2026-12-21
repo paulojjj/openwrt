@@ -31,6 +31,13 @@ platform_check_image() {
 		nand_do_platform_check "$(board_name)" "$1"
 		return $?
 		;;
+	xiaomi,be5000-fullflash)
+		xiaomi_be5000_stock_check_layout || return 1
+		# platform_pre_upgrade has to be able to select the slot
+		/usr/sbin/xiaomi-bootslot check || return 1
+		nand_do_platform_check "$(board_name)" "$1"
+		return $?
+		;;
 	esac
 	echo "Unsupported board."
 	return 1
@@ -64,12 +71,28 @@ xiaomi_be5000_do_upgrade() {
 	return 0
 }
 
+# Full flash layout: OpenWrt boots from the first slot. When installing from an
+# initramfs the flags may still point to the second one, which is about to
+# become UBI data. Nothing has been written yet: give up if they cannot be set.
+platform_pre_upgrade() {
+	case "$(board_name)" in
+	xiaomi,be5000-fullflash)
+		/usr/sbin/xiaomi-bootslot select || {
+			echo "Cannot select the boot slot, nothing was written." >&2
+			reboot -f
+			exit 1
+		}
+		;;
+	esac
+}
+
 platform_do_upgrade() {
 	case "$(board_name)" in
 	xiaomi,be5000)
 		xiaomi_be5000_do_upgrade "$1"
 		;;
-	xiaomi,be5000-stock)
+	xiaomi,be5000-stock|\
+	xiaomi,be5000-fullflash)
 		xiaomi_be5000_stock_check_layout || return 1
 		nand_do_upgrade "$1"
 		;;

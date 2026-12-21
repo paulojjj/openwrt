@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+/*
+ * Same board and stock bootloader as the stock layout, with OpenWrt alone in
+ * the flash: the stock tclinux, tclinux_slave and overlay partitions are
+ * merged, up to "art".
+ */
+#include "an7563-xiaomi-be5000-stock.dts"
+
+/ {
+	model = "Xiaomi BE5000 (full flash layout)";
+	compatible = "xiaomi,be5000-fullflash", "airoha,an7563", "airoha,en7581";
+};
+
+&spi_nand {
+	/* env block of u-boot-env, and 0x600000-0x6c00000 (kernel + ubi) */
+	airoha,bmt-write-window = <0x80000 0x20000>, <0x600000 0x6600000>;
+
+	partitions {
+		/delete-node/ partition@600000;
+		/delete-node/ partition@2a00000;
+		/delete-node/ partition@3000000;
+		/delete-node/ partition@4e00000;
+
+		/* The stock U-Boot reads the FIP and the FIT from here (slot 1) */
+		partition@600000 {
+			label = "kernel";
+			reg = <0x600000 0x600000>;
+		};
+
+		/*
+		 * The rest of tclinux, tclinux_slave and the stock overlay
+		 * (0x4e00000-0x6e00000), whose last 2 MiB overlap "art" and are
+		 * left out.
+		 */
+		partition@c00000 {
+			label = "ubi";
+			reg = <0xc00000 0x6000000>;
+		};
+	};
+};

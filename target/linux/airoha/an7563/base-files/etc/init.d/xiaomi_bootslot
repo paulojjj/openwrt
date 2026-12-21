@@ -5,6 +5,9 @@
 START=99
 
 boot() {
-	[ "$(board_name)" = "xiaomi,be5000-stock" ] || return 0
+	case "$(board_name)" in
+	xiaomi,be5000-stock|xiaomi,be5000-fullflash) ;;
+	*) return 0 ;;
+	esac
 	/usr/sbin/xiaomi-bootslot confirm
 }

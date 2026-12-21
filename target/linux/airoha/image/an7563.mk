@@ -158,3 +158,16 @@ define Device/xiaomi_be5000-stock
 	sysupgrade from it and restore the settings.
 endef
 TARGET_DEVICES += xiaomi_be5000-stock
+
+# OpenWrt alone in the flash, still booted by the stock U-Boot: "kernel" at the
+# start of the tclinux slot, one "ubi" in the rest of tclinux, tclinux_slave and
+# the stock overlay. There is no stock firmware left to fall back to: going back
+# is the U-Boot recovery (reset button, DHCP + TFTP of the signed image).
+define Device/xiaomi_be5000-fullflash
+  $(call Device/xiaomi_be5000-stock)
+  DEVICE_VARIANT := full flash layout
+  DEVICE_DTS := an7563-xiaomi-be5000-fullflash
+  DEVICE_COMPAT_VERSION := 1.0
+  DEVICE_COMPAT_MESSAGE :=
+endef
+TARGET_DEVICES += xiaomi_be5000-fullflash

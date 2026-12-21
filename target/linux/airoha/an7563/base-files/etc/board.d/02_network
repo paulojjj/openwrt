@@ -14,7 +14,8 @@ an7563_setup_interfaces()
 	xiaomi,be5000)
 		ucidef_set_interface_lan "lan1 lan2 lan3 eth1"
 		;;
-	xiaomi,be5000-stock)
+	xiaomi,be5000-stock|\
+	xiaomi,be5000-fullflash)
 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "eth1"
 		;;
 	*)

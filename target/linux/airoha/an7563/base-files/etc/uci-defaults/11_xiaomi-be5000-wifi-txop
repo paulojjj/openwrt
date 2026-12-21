@@ -7,7 +7,7 @@
 
 . /lib/functions.sh
 
-case "$(board_name)" in xiaomi,be5000|xiaomi,be5000-stock) ;; *) exit 0 ;; esac
+case "$(board_name)" in xiaomi,be5000|xiaomi,be5000-stock|xiaomi,be5000-fullflash) ;; *) exit 0 ;; esac
 
 [ -s /etc/config/wireless ] || /sbin/wifi config
 
