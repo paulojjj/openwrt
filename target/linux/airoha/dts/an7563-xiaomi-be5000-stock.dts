@@ -182,8 +182,8 @@
  * Airoha BMT layer only loads the stock BMT/BBT (refusing the chip if they
  * are missing), never remaps and never writes its tables or bad-block
  * markers. Writes and erases are rejected with -EROFS unless their
- * physical range is inside one airoha,bmt-write-window: tclinux_slave (the
- * OpenWrt slot) and the first block of u-boot-env (the 64 KiB env plus the
+ * physical range is inside one airoha,bmt-write-window: the stock
+ * tclinux_slave slot (the OpenWrt "kernel" and "ubi" partitions) and the first block of u-boot-env (the 64 KiB env plus the
  * rest of its 128 KiB erase block), so fw_setenv can update the miwifi
  * dual-boot flags the same way the stock firmware does on every boot.
  * A failing block there returns an error instead of being remapped.
@@ -195,7 +195,7 @@
 
 &spi_nand {
 	airoha,bmt;
-	/* env block of u-boot-env, and tclinux_slave (partition@2a00000) */
+	/* env block of u-boot-env, and the tclinux_slave slot (kernel + ubi) */
 	airoha,bmt-write-window = <0x80000 0x20000>, <0x2a00000 0x2400000>;
 
 	partitions {
@@ -274,11 +274,22 @@
 			read-only;
 		};
 
+		/*
+		 * The stock tclinux_slave slot (0x2a00000, 36 MiB), split as on
+		 * other NAND devices: the stock U-Boot reads the FIP and the FIT
+		 * from the start of the slot ("kernel", raw), and the rest is UBI
+		 * with the squashfs (volume "rootfs") and the overlay (volume
+		 * "rootfs_data"). Both stay inside the slot, so the stock firmware
+		 * in tclinux is never touched.
+		 */
 		partition@2a00000 {
-			compatible = "denx,fit";
-			label = "tclinux_slave";
-			reg = <0x2a00000 0x2400000>;
-			openwrt,fit-offset = <0x2100>;
+			label = "kernel";
+			reg = <0x2a00000 0x600000>;
+		};
+
+		partition@3000000 {
+			label = "ubi";
+			reg = <0x3000000 0x1e00000>;
 		};
 
 		partition@4e00000 {

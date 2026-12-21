@@ -8,6 +8,9 @@ case "$(board_name)" in
 xiaomi,be5000)
 	ucidef_set_compat_version "1.1"
 	;;
+xiaomi,be5000-stock)
+	ucidef_set_compat_version "2.0"
+	;;
 esac
 
 board_config_flush

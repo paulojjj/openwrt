@@ -56,21 +56,27 @@ endef
 TARGET_DEVICES += xiaomi_be5000-full
 
 # Stock-layout variant, booted by the stock Xiaomi U-Boot from the
-# tclinux_slave slot (or from RAM: tftpboot 0x84000000; bootm), with the
-# stock firmware kept in tclinux. No U-Boot artifact.
+# tclinux_slave slot (or from RAM, see below), with the stock firmware kept
+# in tclinux. No U-Boot artifact.
 #
-# The slot image is a FIP (TOC with the BL33 entry alone + HDR2) holding a
-# stock-style FIT, followed by the squashfs and the rootfs_data marker:
-# stock-slot.fip (written from the stock firmware) and sysupgrade.bin (the
-# same plus metadata).
-define Build/be5000-stock-slot
+# The slot holds a raw "kernel" partition, read by the stock U-Boot: a FIP
+# (TOC with the BL33 entry alone + HDR2) with a stock-style FIT at 0x2100,
+# then a "ubi" partition with the rootfs and rootfs_data volumes.
+# sysupgrade.bin is the usual NAND sysupgrade tar. initramfs-factory.fip is
+# the same raw head with an initramfs kernel: written to tclinux_slave from
+# the stock firmware, it boots OpenWrt from RAM to sysupgrade from there; over
+# serial, "tftpboot 0x84000000" it and "bootm 0x84002100" (the FIT).
+define Build/be5000-stock-head
 	$(TOPDIR)/target/linux/airoha/image/be5000-stock-slot.py \
-		--kernel $(IMAGE_KERNEL) \
-		--kernel-raw $(KDIR)/$(KERNEL_NAME) \
+		--kernel $@ \
+		--kernel-raw $< \
 		--dtb $(KDIR)/image-$(firstword $(DEVICE_DTS)).dtb \
-		--rootfs $(IMAGE_ROOTFS) \
 		--load $(KERNEL_LOADADDR) \
-		--out $@
+		--max-size $(if $(word 1,$(1)),$(word 1,$(1)),$(KERNEL_SIZE)) \
+		$(if $(findstring with-initrd,$(word 2,$(1))), \
+			--initrd $(KERNEL_BUILD_DIR)/initrd$(if $(TARGET_PER_DEVICE_ROOTFS),.$(ROOTFS_ID/$(DEVICE_NAME))).cpio$(strip $(call Build/initrd_compression))) \
+		--out $@.head
+	mv $@.head $@
 endef
 
 define Device/xiaomi_be5000-stock
@@ -137,15 +143,18 @@ define Device/xiaomi_be5000-stock
 	kmod-ipt-lua kmod-ipt-proto kmod-ipt-psd kmod-ipt-quota2 kmod-ipt-sysrq \
 	kmod-ipt-tarpit kmod-nf-nathelper-rtsp
   KERNEL_LOADADDR := 0x80088000
-  # Raw lzma kernel (no OpenWrt fit wrapper): be5000-stock-slot wraps it in
-  # the stock-format FIT and the FIP.
-  KERNEL := kernel-bin | lzma
-  KERNEL_INITRAMFS := kernel-bin | lzma | \
-	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
-  IMAGES := slot-kernel.lzma slot-rootfs.squashfs stock-slot.fip sysupgrade.bin
-  IMAGE/slot-kernel.lzma := append-kernel
-  IMAGE/slot-rootfs.squashfs := append-rootfs | pad-rootfs
-  IMAGE/stock-slot.fip := be5000-stock-slot
-  IMAGE/sysupgrade.bin := be5000-stock-slot | append-metadata
+  # "kernel" partition: the first 6 MiB of the 36 MiB slot
+  KERNEL_SIZE := 6144k
+  KERNEL := kernel-bin | lzma | be5000-stock-head
+  KERNEL_INITRAMFS := kernel-bin | lzma | be5000-stock-head 36864k with-initrd
+  KERNEL_INITRAMFS_SUFFIX := -factory.fip
+  IMAGES := sysupgrade.bin
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  DEVICE_COMPAT_VERSION := 2.0
+  DEVICE_COMPAT_MESSAGE := The overlay moved from JFFS2 to UBI (tclinux_slave \
+	is now a raw "kernel" partition and a "ubi" partition). Do not force this \
+	sysupgrade from the old layout: back up the settings, boot the \
+	initramfs-factory image (from the stock firmware or over serial), \
+	sysupgrade from it and restore the settings.
 endef
 TARGET_DEVICES += xiaomi_be5000-stock

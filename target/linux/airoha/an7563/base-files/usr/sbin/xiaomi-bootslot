@@ -59,6 +59,13 @@ confirm() {
 	boot="$(get flag_boot_rootfs)"
 	# Only confirm the OpenWrt slot; anything else is left alone.
 	[ "$boot" = "1" ] || die "flag_boot_rootfs=$boot, expected 1 (tclinux_slave)"
+	# Only confirm a system that can keep its settings: no overlay (the
+	# initramfs) or a read-only/RAM one (flash overlay that failed to mount)
+	# leaves the boot unconfirmed, so the stock U-Boot goes back to the stock
+	# firmware after its retry count.
+	awk '$2 == "/overlay" && ($3 == "ubifs" || $3 == "jffs2") &&
+	     $4 ~ /^rw(,|$)/ { ok = 1 } END { exit !ok }' /proc/mounts || \
+		die "no writable flash overlay, boot not confirmed"
 
 	: > "$s"
 	[ "$(get flag_ota_reboot)" = "0" ] || echo "flag_ota_reboot 0" >> "$s"

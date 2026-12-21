@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Assemble the tclinux_slave image of the Xiaomi BE5000 for its stock U-Boot.
+"""Assemble the start of the tclinux_slave slot of the Xiaomi BE5000 for its
+stock U-Boot.
 
 The stock U-Boot ("flash imgread") reads a FIP from the start of the slot.
 It only looks up the BL33 (non-trusted firmware) entry of the TOC and loads
@@ -9,15 +10,25 @@ reads to print the image version. The stock TF-A checks no certificate chain
 on this board (the stock images carry an all-zero BL33 hash), so the TOC holds
 the BL33 entry alone, at 0x2000 as in the stock images, followed by a minimal
 HDR2. The FIT uses the EcoNet node names (fdt@1, kernel@1, filesystem@1,
-conf@1). The OpenWrt squashfs follows on the next erase block
+conf@1).
+
+With --initrd the separate initramfs cpio (kept compressed by the
+build, unpacked by the kernel) is a ramdisk of the FIT: an embedded cpio would
+make the kernel too big to be decompressed below the FIT.
+
+Without --rootfs the output is this raw head alone: the "kernel" partition of
+the UBI layout (the squashfs and the overlay are UBI volumes after it), for
+the sysupgrade tar and for the initramfs written from the stock firmware.
+With --rootfs (old raw layout) the squashfs follows on the next erase block
 (where mtdsplit's denx,fit parser looks for it) and rootfs_data starts on the
-erase block after it with a 0xdeadc0de marker, so that a fresh overlay is
-created on first boot (or "mtd -j" puts the saved config there).
+erase block after it with a 0xdeadc0de marker.
 
 Refuses to write an image that would not boot or would not fit:
   - FIT at 0x2100, squashfs aligned, no stray 0xdeadc0de before rootfs_data;
-  - image smaller than --max-size (the slot block known to be weak, 0x1720000);
-  - decompressed kernel below the FIT load address used by the U-Boot.
+  - image smaller than --max-size (the "kernel" partition, or with --rootfs
+    the slot block known to be weak, 0x1720000);
+  - decompressed kernel (for an initramfs, with its cpio) below the FIT load
+    address used by the U-Boot.
 """
 import argparse
 import os
@@ -56,17 +67,26 @@ ITS = """/dts-v1/;
 			data = /incbin/("%(dummy)s");
 			type = "filesystem"; arch = "arm"; os = "linux"; compression = "none";
 			hash@1 { algo = "sha1"; };
-		};
+		};%(rdnode)s
 	};
 	configurations {
 		default = "conf@1";
 		conf@1 {
 			description = "Boot Linux kernel with FDT blob";
-			kernel = "kernel@1"; fdt = "fdt@1"; filesystem = "filesystem@1";
+			kernel = "kernel@1"; fdt = "fdt@1"; filesystem = "filesystem@1";%(rdprop)s
 		};
 	};
 };
 """
+
+
+RDNODE = """
+		ramdisk@1 {
+			description = "OpenWrt initramfs";
+			data = /incbin/("%s");
+			type = "ramdisk"; arch = "arm"; os = "linux"; compression = "none";
+			hash@1 { algo = "sha1"; };
+		};"""
 
 
 def fip_header(bl33_size):
@@ -84,6 +104,13 @@ def fip_header(bl33_size):
 	return bytes(toc + hdr2)
 
 
+def size(x):
+	"""Byte count: 0x.../decimal, or with an OpenWrt k/m suffix (6144k)."""
+	x = x.strip().lower()
+	mult = {'k': 1024, 'm': 1024 * 1024}.get(x[-1:], 1)
+	return int(x[:-1] if mult > 1 else x, 0) * mult
+
+
 def die(msg):
 	sys.exit('be5000-stock-slot: ' + msg)
 
@@ -93,11 +120,12 @@ def main():
 	ap.add_argument('--kernel', required=True, help='lzma kernel')
 	ap.add_argument('--kernel-raw', required=True, help='uncompressed Image')
 	ap.add_argument('--dtb', required=True)
-	ap.add_argument('--rootfs', required=True, help='squashfs')
+	ap.add_argument('--rootfs', help='squashfs (old raw layout only)')
+	ap.add_argument('--initrd', help='separate initramfs cpio, as the FIT ramdisk')
 	ap.add_argument('--out', required=True)
 	ap.add_argument('--load', type=lambda x: int(x, 0), default=0x80088000)
 	ap.add_argument('--fit-loadaddr', type=lambda x: int(x, 0), default=0x81800000)
-	ap.add_argument('--max-size', type=lambda x: int(x, 0), default=0x1720000)
+	ap.add_argument('--max-size', type=size, default=0x1720000)
 	ap.add_argument('--mkimage', default='mkimage')
 	a = ap.parse_args()
 
@@ -114,7 +142,9 @@ def main():
 		its = os.path.join(tmp, 'slot.its')
 		open(its, 'w').write(ITS % {'dtb': os.path.abspath(a.dtb),
 					    'kernel': os.path.abspath(a.kernel),
-					    'dummy': dummy, 'load': '0x%x' % a.load})
+					    'dummy': dummy, 'load': '0x%x' % a.load,
+					    'rdnode': RDNODE % os.path.abspath(a.initrd) if a.initrd else '',
+					    'rdprop': ' ramdisk = "ramdisk@1";' if a.initrd else ''})
 		fitf = os.path.join(tmp, 'slot.itb')
 		subprocess.run([a.mkimage, '-f', its, fitf], check=True, stdout=subprocess.DEVNULL)
 		fit = open(fitf, 'rb').read()
@@ -123,6 +153,13 @@ def main():
 		die('mkimage did not produce a FIT')
 
 	img = bytearray(fip_header(0x100 + len(fit)) + fit)
+	if not a.rootfs:
+		if len(img) > a.max_size:
+			die('head is 0x%x bytes, must fit in 0x%x' % (len(img), a.max_size))
+		open(a.out, 'wb').write(img)
+		print('be5000-stock-slot: FIT 0x%x+0x%x, end 0x%x (max 0x%x), kernel end 0x%x' %
+		      (FIT_AT, len(fit), len(img), a.max_size, kend))
+		return
 	img += b'\xff' * (-len(img) % ERASE)
 	rootfs_off = len(img)
 	rootfs = open(a.rootfs, 'rb').read()

@@ -50,7 +50,7 @@ CONFIG_BSD_PROCESS_ACCT_V3=y
 CONFIG_CACHE_L2X0=y
 CONFIG_CC_HAVE_STACKPROTECTOR_TLS=y
 CONFIG_CLONE_BACKWARDS=y
-CONFIG_CMDLINE="console=ttyS0,115200n8 earlycon root=/dev/mtdblock9 rootfstype=squashfs rootwait"
+CONFIG_CMDLINE="console=ttyS0,115200n8 earlycon rootfstype=squashfs rootwait"
 CONFIG_CMDLINE_FORCE=y
 CONFIG_COMMON_CLK=y
 CONFIG_COMMON_CLK_EN7523=y
