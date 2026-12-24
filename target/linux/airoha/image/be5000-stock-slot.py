@@ -14,7 +14,9 @@ conf@1).
 
 With --initrd the separate initramfs cpio (kept compressed by the
 build, unpacked by the kernel) is a ramdisk of the FIT: an embedded cpio would
-make the kernel too big to be decompressed below the FIT.
+make the kernel too big to be decompressed below the FIT. The stock U-Boot
+does not load a FIT whole, only the parts it expects up to the end of
+kernel@1, plus the strings block; see load_whole().
 
 Without --rootfs the output is this raw head alone: the "kernel" partition of
 the UBI layout (the squashfs and the overlay are UBI volumes after it), for
@@ -104,6 +106,31 @@ def fip_header(bl33_size):
 	return bytes(toc + hdr2)
 
 
+def load_whole(fit):
+	"""Make "flash imgread" load the whole FIT.
+
+	It reads the first 2 KiB, the strings block (off_dt_strings and
+	size_dt_strings of the header), then only up to 2 KiB past the end of
+	kernel@1 and filesystem@1: a ramdisk and the configurations node after it
+	never reach the RAM ("Could not find configuration node"). Put the strings
+	before the structure block and declare them as long as the rest of the FIT.
+	Nodes, properties, data and hashes do not change.
+	"""
+	h = list(struct.unpack_from('>10I', fit))
+	off_struct, off_strings, off_rsvmap = h[2:5]
+	size_strings, size_struct = h[8:10]
+	if h[1] != len(fit) or h[5] != 17 or off_rsvmap != 0x28 or any(fit[0x28:0x38]):
+		die('unexpected FIT header')
+	strings = fit[off_strings:off_strings + size_strings]
+	strings += bytes(-(0x38 + len(strings)) % 8)
+	h[2] = 0x38 + len(strings)
+	h[3] = 0x38
+	h[1] = h[2] + size_struct
+	h[8] = h[1] - h[3]
+	return (struct.pack('>10I', *h) + bytes(16) + strings +
+		fit[off_struct:off_struct + size_struct])
+
+
 def size(x):
 	"""Byte count: 0x.../decimal, or with an OpenWrt k/m suffix (6144k)."""
 	x = x.strip().lower()
@@ -151,6 +178,8 @@ def main():
 
 	if fit[:4] != b'\xd0\x0d\xfe\xed':
 		die('mkimage did not produce a FIT')
+	if a.initrd:
+		fit = load_whole(fit)
 
 	img = bytearray(fip_header(0x100 + len(fit)) + fit)
 	if not a.rootfs:
